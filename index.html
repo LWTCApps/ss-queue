@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Testing Center Queue</title>
+<title>Student Services Queue</title>
 <meta name="theme-color" content="#00AEEF">
 <!-- Tab icon: a white "take a number" ticket on the brand blue. Inline so it needs no extra file. -->
-<link rel="icon" href="/assets/logos/svg/lwtc-icon-cluster.svg" type="image/svg+xml">
+<link rel="icon" href="assets/logos/svg/lwtc-icon-cluster.svg" type="image/svg+xml">
 </head>
 <body>
 <div id="ssq-root"></div>
@@ -14,8 +14,7 @@
 <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone@7/babel.min.js" crossorigin></script>
-<script src="/Data/queue-data.js"></script>
-<script src="/Data/ssq-shared.js"></script>
+<script src="Data/queue-data.js"></script>
 
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
@@ -39,15 +38,7 @@ const THEME = {
   slateDim: "#93A0A7",
   footer: "#132430",
   footerText: "#C7D3D9",
-  // Brand tokens (set by Data/ssq-shared.js from the admin's branding choice; these are the safe defaults)
-  fontDisplay: "'Poppins', sans-serif",
-  fontHead: "'Poppins', sans-serif",
-  fontBody: "'Inter', sans-serif",
-  logoHeader: null,
-  logoFooter: null,
 };
-// Admin-selected branding (Classic or the official LWTC brand guide). Overwrites the tokens above before anything renders.
-if (window.SSQ) window.SSQ.applyTheme(THEME);
 
 function svgProps({ size = 16, color = "currentColor" } = {}) {
   return { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: color, strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" };
@@ -134,9 +125,6 @@ const AVG_MINUTES = 7;
 // Set to "" to run in local preview mode (data stays in this browser tab).
 // -----------------------------------------------------------------------
 const GATEWAY_URL = "/api";
-// Testing Center staff use their OWN routes (/api/testing/staff/*), protected by their own
-// Cloudflare Access application, and the Worker only returns Testing Center tickets there.
-const STAFF_BASE = GATEWAY_URL ? `${GATEWAY_URL}/testing` : "";
 
 // -----------------------------------------------------------------------
 // PERFORMANCE: read traffic (the "getState" polling every screen does on
@@ -265,7 +253,7 @@ function advisorEmailFor(name) {
 }
 // ---------- Advisor availability ----------
 // The Testing Center sub page turns the advisor tools off.
-const ADVISOR_TOOLS = false; // advisor availability, transfer and the Testing Center link are main-console only
+const ADVISOR_TOOLS = true;
 // An advisor is identified by email when they have one, otherwise by name (lower-case). This must match the Worker.
 function advisorKey(a) { return String((a && (a.email || a.name)) || "").trim().toLowerCase(); }
 // The public /api/advisors list says who is unavailable right now (no personal data): { [key]: { back } }.
@@ -372,7 +360,7 @@ function staffAccountName() { return staffEmail; }
 async function staffWhoAmI() {
   if (!GATEWAY_URL) return false;
   try {
-    const res = await fetch(`${STAFF_BASE}/staff/me`, { credentials: "same-origin", redirect: "manual", cache: "no-store" });
+    const res = await fetch(`${GATEWAY_URL}/staff/me`, { credentials: "same-origin", redirect: "manual", cache: "no-store" });
     if (res.ok && res.type !== "opaqueredirect") {
       const j = await res.json();
       staffEmail = j.email || "";
@@ -386,7 +374,7 @@ async function staffWhoAmI() {
 function staffSignIn() {
   return new Promise((resolve, reject) => {
     if (!GATEWAY_URL) { reject(new Error("no-gateway-url")); return; }
-    const w = window.open(`${STAFF_BASE}/staff/login`, "ssq-staff-login", "width=520,height=680");
+    const w = window.open(`${GATEWAY_URL}/staff/login`, "ssq-staff-login", "width=520,height=680");
     if (!w) { reject(new Error("popup-blocked")); return; }
     let finished = false;
     const finish = (fn, v) => { if (finished) return; finished = true; window.removeEventListener("message", onMsg); clearInterval(timer); fn(v); };
@@ -434,7 +422,7 @@ async function callPublicGateway(action, payload = {}) {
 
 async function callDisplayGateway() {
   if (!GATEWAY_URL) throw new Error("no-gateway-url");
-  const res = await fetch(`${GATEWAY_URL}/display?queue=testing`, { cache: "no-store" });
+  const res = await fetch(`${GATEWAY_URL}/display`, { cache: "no-store" });
   if (!res.ok) throw new Error(`gateway-http-${res.status}`);
   return res.json();
 }
@@ -444,7 +432,7 @@ async function callStaffGateway(action, payload = {}) {
   const path = action === "report" ? "/staff/report"
     : (action === "getAdvisors" || action === "setOverride" || action === "setSchedule") ? "/staff/advisors"
     : "/staff/action";
-  const res = await fetch(`${STAFF_BASE}${path}`, {
+  const res = await fetch(`${GATEWAY_URL}${path}`, {
     method: "POST",
     credentials: "same-origin",
     redirect: "manual",
@@ -479,31 +467,31 @@ async function backend(action, payload) {
   }
 }
 
-// This sub page shows ONLY Testing Center tickets. The Worker already filters server-side
-// (/api/testing/staff/* and /api/display?queue=testing); this is a second layer.
+// Main page never shows Testing Center tickets to staff or on the lobby display.
+// (The Worker also filters server-side; this is a second layer and covers preview mode.)
 // A null result means the gateway call failed: pass it through so the screen keeps what it has.
-function onlyTesting(data) {
+function withoutTesting(data) {
   if (!data || !Array.isArray(data.tickets)) return data;
-  return { ...data, tickets: data.tickets.filter((t) => isTestingTicket(t)) };
+  return { ...data, tickets: data.tickets.filter((t) => !isTestingTicket(t)) };
 }
 
 async function displayBackend() {
   try {
-    const data = onlyTesting(await callDisplayGateway());
+    const data = withoutTesting(await callDisplayGateway());
     return { data, connected: true };
   } catch (e) {
     const r = gatewayFailure("getState", {}, e);
-    return { ...r, data: onlyTesting(r.data) };
+    return { ...r, data: withoutTesting(r.data) };
   }
 }
 
 async function staffBackend(action, payload) {
   try {
-    const data = onlyTesting(await callStaffGateway(action, payload));
+    const data = withoutTesting(await callStaffGateway(action, payload));
     return { data, connected: true };
   } catch (e) {
     const r = gatewayFailure(action, payload, e);
-    return { ...r, data: onlyTesting(r.data) };
+    return { ...r, data: withoutTesting(r.data) };
   }
 }
 
@@ -567,7 +555,7 @@ function GlobalStyle() {
       html { -webkit-text-size-adjust: 100%; }
       body { margin: 0; overflow-x: hidden; }
       img { max-width: 100%; }
-      @media (max-width: 900px) {
+      @media (max-width: 760px) {
         .ssq-staff-grid { grid-template-columns: 1fr !important; }
       }
       @keyframes flapIn {
@@ -590,7 +578,7 @@ function GlobalStyle() {
 
 function FlapNumber({ value, size = 40 }) {
   return (
-    <div style={{ fontFamily: THEME.fontHead, fontWeight: 800, fontSize: size, color: THEME.primaryDark, letterSpacing: 1 }}>
+    <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 800, fontSize: size, color: THEME.primaryDark, letterSpacing: 1 }}>
       {value.split("").map((ch, i) => (
         <span key={i} className="ssq-flap-char" style={{ animationDelay: `${i * 60}ms` }}>{ch}</span>
       ))}
@@ -598,7 +586,7 @@ function FlapNumber({ value, size = 40 }) {
   );
 }
 function Mono({ children, size = 14, color = THEME.ink, weight = 700 }) {
-  return <span style={{ fontFamily: THEME.fontHead, fontSize: size, color, fontWeight: weight }}>{children}</span>;
+  return <span style={{ fontFamily: "'Poppins', sans-serif", fontSize: size, color, fontWeight: weight }}>{children}</span>;
 }
 function PulseDot({ color = THEME.green }) {
   return <span style={{ width: 7, height: 7, borderRadius: 99, background: color, display: "inline-block", animation: "pulseDot 1.6s ease-in-out infinite" }} />;
@@ -608,7 +596,7 @@ function StudentTypeBadge({ type }) {
   const isGuest = type === "Guest";
   return (
     <span style={{
-      fontFamily: THEME.fontBody, fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4,
+      fontFamily: "'Inter', sans-serif", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4,
       color: isGuest ? "#B85A0F" : isNew ? THEME.greenDark : THEME.primaryDark,
       background: isGuest ? "#FDF1E7" : isNew ? "#EFF7E3" : "#E6F7FD",
       border: `1px solid ${isGuest ? THEME.orange : isNew ? THEME.green : THEME.primary}`,
@@ -626,7 +614,7 @@ function ConnectionBanner({ connected }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#FDF1E7", border: `1px solid ${THEME.orange}`, borderRadius: 8, padding: "9px 12px", marginBottom: 16 }}>
       <IconWifiOff size={14} color={THEME.orange} />
-      <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: "#9A4A10" }}>
+      <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: "#9A4A10" }}>
         Preview mode — not connected to your Microsoft List. Data here stays only in this tab.
       </span>
     </div>
@@ -640,7 +628,7 @@ function ReconnectingBanner({ show, hasLoaded }) {
   return (
     <div role="status" style={{ display: "flex", alignItems: "center", gap: 8, background: "#FDF1E7", border: `1px solid ${THEME.orange}`, borderRadius: 8, padding: "9px 12px", marginBottom: 16 }}>
       <IconWifiOff size={14} color={THEME.orange} />
-      <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: "#9A4A10" }}>
+      <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: "#9A4A10" }}>
         {hasLoaded
           ? "Reconnecting… showing the last update. This will clear on its own."
           : "Can't reach the queue right now. We'll keep trying."}
@@ -653,9 +641,9 @@ function PageHeader({ onHome, right }) {
   return (
     <div>
       <div style={{ background: THEME.panel, borderBottom: `1px solid ${THEME.border}` }}>
-        <div style={{ maxWidth: 960, margin: "0 auto", padding: "14px var(--ssq-pad, 20px)", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+        <div style={{ maxWidth: 960, margin: "0 auto", padding: "14px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
           <button onClick={onHome} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex", alignItems: "center" }}>
-            <img src={THEME.logoHeader || LOGO_CCPS} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = LOGO_CCPS; }} alt={THEME.logoHeader ? "Lorenzo Walker Technical College" : "Collier County Public Schools — Workforce Education"} style={{ height: THEME.logoHeader ? 44 : 34, maxWidth: "70vw", objectFit: "contain" }} />
+            <img src={LOGO_CCPS} alt="Collier County Public Schools — Workforce Education" style={{ height: 34 }} />
           </button>
           {right}
         </div>
@@ -667,16 +655,16 @@ function PageHeader({ onHome, right }) {
 
 function PageFooter() {
   return (
-    <div style={{ background: THEME.footer, marginTop: 40, padding: "28px var(--ssq-pad, 20px)" }}>
+    <div style={{ background: THEME.footer, marginTop: 40, padding: "28px 20px" }}>
       <div style={{ maxWidth: 960, margin: "0 auto", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 24 }}>
         <div>
           <img src={LOGO_CCPS} alt="Collier County Public Schools — Workforce Education" style={{ height: 30, marginBottom: 10 }} />
-          <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.footerText, lineHeight: 1.6 }}>
+          <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.footerText, lineHeight: 1.6 }}>
             Collier County Public Schools<br />Workforce Education Division<br />Naples, Florida
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 22 }}>
-          <img src={THEME.logoFooter || LOGO_LWTC_WHITE} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = LOGO_LWTC_WHITE; }} alt="Lorenzo Walker Technical College" style={{ height: 30, maxWidth: "60vw", objectFit: "contain" }} />
+          <img src={LOGO_LWTC_WHITE} alt="Lorenzo Walker Technical College" style={{ height: 30 }} />
           <img src={LOGO_ITECH_WHITE} alt="Immokalee Technical College" style={{ height: 22 }} />
         </div>
       </div>
@@ -693,21 +681,21 @@ function NowServingBoard({ tickets }) {
     <Panel style={{ padding: "18px 20px" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
         <IconBell size={15} color={THEME.primaryDark} />
-        <span style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.primaryDark, letterSpacing: 1, textTransform: "uppercase" }}>Now Serving</span>
+        <span style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.primaryDark, letterSpacing: 1, textTransform: "uppercase" }}>Now Serving</span>
       </div>
       {active.length === 0 ? (
-        <div style={{ fontFamily: THEME.fontBody, fontSize: 13, color: THEME.slateDim, paddingBottom: 4 }}>No one's being called right now.</div>
+        <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 13, color: THEME.slateDim, paddingBottom: 4 }}>No one's being called right now.</div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {active.map((t) => (
             <div key={t.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6, borderBottom: `1px dashed ${THEME.border}`, paddingBottom: 8 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <Mono size={19}>{t.number}</Mono>
-                <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate }}>{serviceInfo(t.service).label}</span>
+                <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate }}>{serviceInfo(t.service).label}</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 {t.status === "serving" ? <PulseDot color={THEME.green} /> : <PulseDot color={THEME.orange} />}
-                <span style={{ fontFamily: THEME.fontBody, fontSize: 11, fontWeight: 600, color: t.status === "serving" ? THEME.greenDark : THEME.orange, textTransform: "uppercase", letterSpacing: 0.5 }}>
+                <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, fontWeight: 600, color: t.status === "serving" ? THEME.greenDark : THEME.orange, textTransform: "uppercase", letterSpacing: 0.5 }}>
                   {t.status === "serving" ? `With ${t.window}` : `Called by ${t.window}`}
                 </span>
               </div>
@@ -730,7 +718,7 @@ function AdvisorPicker({ value, onChange, unavailable = {}, nonePlaceholder = "I
         display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%", textAlign: "left",
         padding: pad, border: "none", borderBottom: `1px solid ${THEME.border}`,
         background: selected ? "#E6F7FD" : THEME.bg, cursor: disabled ? "not-allowed" : "pointer",
-        fontFamily: THEME.fontBody, fontSize: fs, fontWeight: selected ? 600 : 400,
+        fontFamily: "'Inter', sans-serif", fontSize: fs, fontWeight: selected ? 600 : 400,
         color: disabled ? THEME.red : selected ? THEME.primaryDark : THEME.ink
       }}>
       <span>{label}</span>
@@ -765,18 +753,18 @@ function TransferDialog({ ticket, unavailable, onCancel, onConfirm }) {
     <div role="dialog" aria-modal="true" onClick={onCancel}
       style={{ position: "fixed", inset: 0, background: "rgba(20,40,50,0.45)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: THEME.panel, borderRadius: 14, padding: 20, width: "100%", maxWidth: 380, boxShadow: "0 10px 30px rgba(0,0,0,0.25)" }}>
-        <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 15, color: THEME.ink }}>Transfer {ticket.number} · {ticket.name}</div>
-        <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, margin: "6px 0 12px", lineHeight: 1.5 }}>
+        <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 15, color: THEME.ink }}>Transfer {ticket.number} · {ticket.name}</div>
+        <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, margin: "6px 0 12px", lineHeight: 1.5 }}>
           {current ? `Currently with ${current}. ` : ""}Choose who should see this student. They return to the waiting list in their original place and the new advisor is emailed.
         </div>
         <AdvisorPicker value={choice} onChange={setChoice} unavailable={unavailable} allowNone={false} compact maxHeight={220} />
         {choice === ADVISOR_OTHER_VALUE && (
           <input value={other} onChange={(e) => setOther(e.target.value)} placeholder="Advisor's name"
-            style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginTop: 8 }} />
+            style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginTop: 8 }} />
         )}
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 14 }}>
-          <button onClick={onCancel} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "8px 16px", cursor: "pointer", fontFamily: THEME.fontBody, fontSize: 12.5 }}>Cancel</button>
-          <button onClick={go} disabled={!name || busy} style={{ background: name ? THEME.primary : THEME.border, border: "none", color: "#fff", borderRadius: 999, padding: "8px 18px", cursor: name ? "pointer" : "not-allowed", fontFamily: THEME.fontBody, fontSize: 12.5, fontWeight: 600 }}>
+          <button onClick={onCancel} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "8px 16px", cursor: "pointer", fontFamily: "'Inter', sans-serif", fontSize: 12.5 }}>Cancel</button>
+          <button onClick={go} disabled={!name || busy} style={{ background: name ? THEME.primary : THEME.border, border: "none", color: "#fff", borderRadius: 999, padding: "8px 18px", cursor: name ? "pointer" : "not-allowed", fontFamily: "'Inter', sans-serif", fontSize: 12.5, fontWeight: 600 }}>
             {busy ? "Transferring…" : "Transfer"}
           </button>
         </div>
@@ -871,15 +859,15 @@ function AdvisorsPanel() {
   };
 
   const card = { background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 10, padding: "12px 14px" };
-  const selectStyle = { background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "6px 8px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 12.5 };
-  const small = { fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.slate };
+  const selectStyle = { background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "6px 8px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 12.5 };
+  const small = { fontFamily: "'Inter', sans-serif", fontSize: 11.5, color: THEME.slate };
 
   if (problem === "preview") return <Panel style={{ padding: 18 }}><div style={small}>Advisor schedules need the live gateway, so they are not available in preview mode.</div></Panel>;
   if (!info) return <Panel style={{ padding: 18 }}><div style={small}>Loading advisors…</div></Panel>;
 
   return (
     <Panel style={{ padding: 18 }}>
-      <div style={{ fontFamily: THEME.fontHead, fontSize: 13, fontWeight: 700, color: THEME.ink }}>Advisor availability</div>
+      <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 13, fontWeight: 700, color: THEME.ink }}>Advisor availability</div>
       <div style={{ ...small, margin: "4px 0 12px", lineHeight: 1.5 }}>
         Advisors with no schedule are always available. An unavailable advisor shows in red and can't be picked at student check-in, walk-in or transfer. Times are Eastern. Changes can take up to a minute to reach every screen.
       </div>
@@ -904,7 +892,7 @@ function AdvisorsPanel() {
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                 <div>
                   <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 999, background: st.available ? THEME.green : THEME.red, marginRight: 8 }} />
-                  <span style={{ fontFamily: THEME.fontBody, fontSize: 14, fontWeight: 600, color: st.available ? THEME.ink : THEME.red }}>{a.name}</span>
+                  <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 14, fontWeight: 600, color: st.available ? THEME.ink : THEME.red }}>{a.name}</span>
                   <span style={{ ...small, marginLeft: 10, color: st.available ? THEME.slate : THEME.red }}>{statusText}</span>
                 </div>
                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -925,10 +913,10 @@ function AdvisorsPanel() {
                     <input type="time" value={p.time || ""} onChange={(e) => setPicks({ ...picks, [key]: { ...p, time: e.target.value } })}
                       style={selectStyle} aria-label={`${a.name} until what time (Eastern)`} title="Eastern time. If that time has already passed today, it means tomorrow." />
                   )}
-                  <button onClick={() => applyOverride(a)} disabled={saving === key || !info.kv} style={{ background: info.kv ? THEME.primary : THEME.border, color: "#fff", border: "none", borderRadius: 999, padding: "6px 14px", cursor: info.kv ? "pointer" : "not-allowed", fontFamily: THEME.fontBody, fontSize: 12, fontWeight: 600 }}>
+                  <button onClick={() => applyOverride(a)} disabled={saving === key || !info.kv} style={{ background: info.kv ? THEME.primary : THEME.border, color: "#fff", border: "none", borderRadius: 999, padding: "6px 14px", cursor: info.kv ? "pointer" : "not-allowed", fontFamily: "'Inter', sans-serif", fontSize: 12, fontWeight: 600 }}>
                     {saving === key ? "Saving…" : "Apply"}
                   </button>
-                  <button onClick={() => openEditor(a)} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "6px 12px", cursor: "pointer", fontFamily: THEME.fontBody, fontSize: 12 }}>
+                  <button onClick={() => openEditor(a)} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "6px 12px", cursor: "pointer", fontFamily: "'Inter', sans-serif", fontSize: 12 }}>
                     {openKey === key ? "Close schedule" : "Edit schedule"}
                   </button>
                 </div>
@@ -939,7 +927,7 @@ function AdvisorsPanel() {
                   {!canEditWeek && <div style={{ ...small, color: THEME.red, marginBottom: 8 }}>Only schedule admins (or the advisor) can change this weekly schedule.</div>}
                   {DAY_ORDER.map(([d, label]) => (
                     <div key={d} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "4px 0" }}>
-                      <span style={{ width: 34, fontFamily: THEME.fontBody, fontSize: 12.5, fontWeight: 600, color: THEME.ink }}>{label}</span>
+                      <span style={{ width: 34, fontFamily: "'Inter', sans-serif", fontSize: 12.5, fontWeight: 600, color: THEME.ink }}>{label}</span>
                       {draft[d].length === 0 && <span style={{ ...small, color: THEME.slateDim }}>Off</span>}
                       {draft[d].map((b, i) => (
                         <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
@@ -949,17 +937,17 @@ function AdvisorsPanel() {
                           {canEditWeek && <button onClick={() => removeBlock(d, i)} title="Remove" style={{ background: "none", border: "none", color: THEME.slateDim, cursor: "pointer", fontSize: 15 }}>×</button>}
                         </span>
                       ))}
-                      {canEditWeek && draft[d].length < 4 && <button onClick={() => addBlock(d)} style={{ background: "none", border: "none", color: THEME.primaryDark, cursor: "pointer", fontFamily: THEME.fontBody, fontSize: 12 }}>+ Add hours</button>}
+                      {canEditWeek && draft[d].length < 4 && <button onClick={() => addBlock(d)} style={{ background: "none", border: "none", color: THEME.primaryDark, cursor: "pointer", fontFamily: "'Inter', sans-serif", fontSize: 12 }}>+ Add hours</button>}
                     </div>
                   ))}
                   {draftError && <div style={{ ...small, color: THEME.red, marginTop: 8 }}>{draftError}</div>}
                   {canEditWeek && (
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-                      <button onClick={() => saveSchedule(a)} disabled={saving === key || !info.kv} style={{ background: info.kv ? THEME.primary : THEME.border, color: "#fff", border: "none", borderRadius: 999, padding: "7px 16px", cursor: info.kv ? "pointer" : "not-allowed", fontFamily: THEME.fontBody, fontSize: 12.5, fontWeight: 600 }}>
+                      <button onClick={() => saveSchedule(a)} disabled={saving === key || !info.kv} style={{ background: info.kv ? THEME.primary : THEME.border, color: "#fff", border: "none", borderRadius: 999, padding: "7px 16px", cursor: info.kv ? "pointer" : "not-allowed", fontFamily: "'Inter', sans-serif", fontSize: 12.5, fontWeight: 600 }}>
                         {saving === key ? "Saving…" : "Save schedule"}
                       </button>
-                      <button onClick={copyMonday} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: THEME.fontBody, fontSize: 12 }}>Copy Monday to Tue–Fri</button>
-                      <button onClick={() => setDraft(EMPTY_WEEK)} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: THEME.fontBody, fontSize: 12 }}>Clear all (always available)</button>
+                      <button onClick={copyMonday} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: "'Inter', sans-serif", fontSize: 12 }}>Copy Monday to Tue–Fri</button>
+                      <button onClick={() => setDraft(EMPTY_WEEK)} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: "'Inter', sans-serif", fontSize: 12 }}>Clear all (always available)</button>
                     </div>
                   )}
                 </div>
@@ -974,45 +962,388 @@ function AdvisorsPanel() {
 
 // ---------- Landing ----------
 
-function LandingCard({ onClick, bg, icon, title, text }) {
-  return (
-    <button onClick={onClick} className="ssq-fluid-card" style={{ padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
-      <div style={{ width: 40, height: 40, borderRadius: 10, background: bg, display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</div>
-      <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, marginTop: 14 }}>{title}</div>
-      <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>{text}</div>
-    </button>
-  );
-}
-
 function Landing({ onPick }) {
   return (
     <div style={{ minHeight: "100vh", background: THEME.bg, display: "flex", flexDirection: "column" }}>
       <GlobalStyle />
       <PageHeader onHome={() => {}} right={
-        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Testing Center Queue</span>
+        <span style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Student Services Queue</span>
       } />
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "24px var(--ssq-pad, 24px)" }}>
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
         <div style={{ textAlign: "center", marginBottom: 40 }}>
-          <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, letterSpacing: 2.5, color: THEME.primaryDark, textTransform: "uppercase", marginBottom: 10 }}>
-            Testing Center
+          <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, letterSpacing: 2.5, color: THEME.primaryDark, textTransform: "uppercase", marginBottom: 10 }}>
+            Student Services
           </div>
-          <div style={{ fontFamily: THEME.fontDisplay, fontSize: "clamp(26px, 4.5vw, 44px)", fontWeight: 800, color: THEME.ink }}>Testing Center Queue</div>
-          <div style={{ fontFamily: THEME.fontBody, fontSize: 14, color: THEME.slate, marginTop: 8 }}>
-            Manage the Testing Center line and view its reports.
+          <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 32, fontWeight: 800, color: THEME.ink }}>Take a Number</div>
+          <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 14, color: THEME.slate, marginTop: 8 }}>
+            Check in for service below.
           </div>
         </div>
-        <div style={{ display: "flex", gap: 18, flexWrap: "wrap", justifyContent: "center", width: "100%", maxWidth: 1200 }}>
-          <LandingCard onClick={() => onPick("staff")} bg="#EFF4E4" icon={<IconLock size={20} color={THEME.greenDark} />} title="Staff Console" text="Call students, manage the queue, and see reports." />
-          <LandingCard onClick={() => onPick("display")} bg="#FDF1E7" icon={<IconMonitor size={20} color={THEME.orange} />} title="Now Calling Display" text="Put this on a Testing Center screen." />
+        <div style={{ display: "flex", gap: 18, flexWrap: "wrap", justifyContent: "center" }}>
+          <button onClick={() => onPick("student")} style={{ width: 240, padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
+            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#E6F7FD", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <IconUser size={20} color={THEME.primaryDark} />
+            </div>
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 16, marginTop: 14 }}>I'm a Student</div>
+            <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
+              Check in and get your place in line.
+            </div>
+          </button>
+          <button onClick={() => onPick("guest")} style={{ width: 240, padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
+            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#FDF1E7", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <IconUserPlus size={20} color={THEME.orange} />
+            </div>
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 16, marginTop: 14 }}>I'm a Guest</div>
+            <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
+              Visiting or asking about a program? Check in here.
+            </div>
+          </button>
+          <button onClick={() => onPick("staff")} style={{ width: 240, padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
+            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#EFF4E4", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <IconLock size={20} color={THEME.greenDark} />
+            </div>
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 16, marginTop: 14 }}>Staff Console</div>
+            <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
+              Call students and manage the queue.
+            </div>
+          </button>
+          <button onClick={() => onPick("display")} style={{ width: 240, padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
+            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#FDF1E7", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <IconMonitor size={20} color={THEME.orange} />
+            </div>
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 16, marginTop: 14 }}>Now Calling Display</div>
+            <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
+              Put this on a waiting-room screen.
+            </div>
+          </button>
         </div>
-        <a href="/?student" style={{ marginTop: 28, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.primaryDark, textDecoration: "none" }}>
-          Students check in on the main page &rarr;
-        </a>
         {!GATEWAY_URL && (
-          <div style={{ marginTop: 24, fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.slateDim, maxWidth: 360, textAlign: "center", lineHeight: 1.6 }}>
-            No gateway connected yet &mdash; running in preview mode.
+          <div style={{ marginTop: 32, fontFamily: "'Inter', sans-serif", fontSize: 11.5, color: THEME.slateDim, maxWidth: 360, textAlign: "center", lineHeight: 1.6 }}>
+            No gateway connected yet — running in preview mode. Set GATEWAY_URL to "/api" once the Cloudflare Worker is deployed — see SETUP-CLOUDFLARE.md / docs/02.
           </div>
         )}
+      </div>
+      <PageFooter />
+    </div>
+  );
+}
+
+// ---------- Student View ----------
+
+// `guest` = opened from the "I'm a Guest" tile: the visitor type is preset to
+// Guest and the new/returning/guest question is skipped.
+function StudentView({ onBack, guest = false }) {
+  const initialType = guest ? "Guest" : null;
+  const [tickets, setTickets] = useState([]);
+  const [connected, setConnected] = useState(true);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [studentId, setStudentId] = useState("");
+  const [studentType, setStudentType] = useState(initialType);
+  const [submitting, setSubmitting] = useState(false);
+  const [programInquiry, setProgramInquiry] = useState("");
+  const [programEnrolled, setProgramEnrolled] = useState("");
+  const [advisorChoice, setAdvisorChoice] = useState("");
+  const [advisorOther, setAdvisorOther] = useState("");
+  const [healthDocAction, setHealthDocAction] = useState("");
+  const [service, setService] = useState(SERVICES[0].code);
+  const [myTicketId, setMyTicketId] = useState(null);
+  const [myCancelToken, setMyCancelToken] = useState("");
+  const [offline, setOffline] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState("");
+  const { unavailable, refreshUnavailable } = useUnavailableAdvisors();
+
+  // If the advisor you picked becomes unavailable while you fill in the form, clear the choice and say why.
+  useEffect(() => {
+    if (!advisorChoice || advisorChoice === ADVISOR_OTHER_VALUE) return;
+    const a = ADVISORS.find((x) => x.name === advisorChoice);
+    if (a && unavailableInfo(unavailable, a)) {
+      setAdvisorChoice("");
+      setError(`${a.name} just became unavailable. Please choose someone else, or pick "I don't know".`);
+    }
+  }, [unavailable, advisorChoice]);
+
+  const refresh = useCallback(async () => {
+    const { data, connected } = await backend("getState");
+    if (!data) { setOffline(true); return false; } // busy/unreachable: keep what's on screen, back off
+    setOffline(false); setLoaded(true);
+    setTickets(data.tickets || []);
+    setConnected(connected);
+  }, []);
+
+  const myTicket = tickets.find((t) => t.id === myTicketId) || null;
+  const ticketResolved = !!myTicket && ["completed", "cancelled", "no-show"].includes(myTicket.status);
+  // Stop polling once this student's ticket is done — nothing left for
+  // them to see change, so there's no reason to keep generating traffic.
+  usePolling(refresh, POLL_MS.student, !ticketResolved);
+
+  const checkIn = async () => {
+    if (!name.trim()) { setError("Please enter your name."); return; }
+    if (!studentType) { setError("Please let us know if you're a new student, returning student, or guest."); return; }
+    if (service === "H" && !healthDocAction) { setError("Please select Review or Submit for your Health Science document."); return; }
+    if (submitting) return; // no double check-ins from a double tap
+    setError("");
+    setSubmitting(true);
+    const workforceAdvisor = advisorChoice === ADVISOR_OTHER_VALUE ? advisorOther.trim() : advisorChoice;
+    const advisorEmail = advisorChoice === ADVISOR_OTHER_VALUE ? "" : advisorEmailFor(advisorChoice);
+    const { data, connected, error: gwError } = await backend("checkin", {
+      service, name: name.trim(), studentId: studentId.trim(), studentType,
+      studentEmail: email.trim(),
+      programInquiry: (studentType === "New" || studentType === "Guest") ? programInquiry : "",
+      programEnrolled: studentType === "Returning" ? programEnrolled : "",
+      workforceAdvisor,
+      advisorEmail,
+      healthDocAction: service === "H" ? healthDocAction : "",
+    });
+    setSubmitting(false);
+    if (!data) {
+      if (gwError === "gateway-http-409") {
+        setError("That advisor just became unavailable. Please choose someone else, or pick \"I don't know\".");
+        refreshUnavailable();
+      } else {
+        setError(TRY_AGAIN_MSG);
+      }
+      return;
+    }
+    setTickets(data.tickets || []);
+    setConnected(connected);
+    setMyTicketId(data.createdId);
+    setMyCancelToken(data.cancelToken || "");
+  };
+
+  const cancelTicket = async () => {
+    const { data, connected } = await backend("cancel", { id: myTicketId, token: myCancelToken });
+    if (!data) { window.alert(TRY_AGAIN_MSG); return; }
+    setTickets(data.tickets || []);
+    setConnected(connected);
+    setMyTicketId(null);
+    setMyCancelToken("");
+    setName(""); setEmail(""); setStudentId(""); setStudentType(initialType);
+    setProgramInquiry(""); setProgramEnrolled(""); setAdvisorChoice(""); setAdvisorOther(""); setHealthDocAction("");
+  };
+
+  // A student sees only their own queue: Testing Center students see Testing Center
+  // activity, everyone else sees the main queues.
+  const myIsTesting = !!myTicket && isTestingTicket(myTicket);
+  const scopedTickets = tickets.filter((t) => isTestingTicket(t) === myIsTesting);
+  const position = myTicket && myTicket.status === "waiting"
+    ? scopedTickets.filter((t) => (t.status === "waiting" || t.status === "called") && new Date(t.checkinTime) <= new Date(myTicket.checkinTime)).length
+    : null;
+
+  return (
+    <div style={{ minHeight: "100vh", background: THEME.bg, display: "flex", flexDirection: "column" }}>
+      <GlobalStyle />
+      <PageHeader onHome={onBack} right={
+        <span style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Student Services Queue</span>
+      } />
+      <div style={{ flex: 1, padding: "24px 16px 20px" }}>
+        <div style={{ maxWidth: 480, margin: "0 auto" }}>
+          <button onClick={onBack} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: THEME.slate, fontFamily: "'Inter', sans-serif", fontSize: 13, cursor: "pointer", marginBottom: 18, padding: 0 }}>
+            <IconArrowLeft size={15} /> Back
+          </button>
+          <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, letterSpacing: 2, color: THEME.primaryDark, textTransform: "uppercase", marginBottom: 12 }}>{guest ? "Guest Check-In" : "Student Check-In"}</div>
+          <ConnectionBanner connected={connected} />
+          <ReconnectingBanner show={offline} hasLoaded={loaded} />
+          {!myTicket || myTicket.status === "cancelled" ? (
+            <Panel style={{ padding: 22 }}>
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Full name</div>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Jordan Alvarez"
+                style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }} />
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Email (optional — get a notice when you're called)</div>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="jordan.alvarez@student.collierschools.com"
+                style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }} />
+              {!guest && (
+                <React.Fragment>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Are you a new student, returning student, or guest?</div>
+                  <select value={studentType || ""} onChange={(e) => setStudentType(e.target.value || null)}
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }}>
+                    <option value="" disabled>Select one…</option>
+                    <option value="New">New Student</option>
+                    <option value="Returning">Returning Student</option>
+                    <option value="Guest">Guest</option>
+                  </select>
+                </React.Fragment>
+              )}
+
+              {studentType === "New" && (
+                <React.Fragment>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Which program are you interested in?</div>
+                  <select value={programInquiry} onChange={(e) => setProgramInquiry(e.target.value)}
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }}>
+                    <option value="">Not sure yet</option>
+                    {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </React.Fragment>
+              )}
+
+              {studentType === "Returning" && (
+                <React.Fragment>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Student ID (optional)</div>
+                  <input value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="S00123456"
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }} />
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Which program are you enrolled in / accepted into?</div>
+                  <select value={programEnrolled} onChange={(e) => setProgramEnrolled(e.target.value)}
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }}>
+                    <option value="">Select a program…</option>
+                    {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </React.Fragment>
+              )}
+
+              {studentType === "Guest" && (
+                <React.Fragment>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Which program are you interested in?</div>
+                  <select value={programInquiry} onChange={(e) => setProgramInquiry(e.target.value)}
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 14 }}>
+                    <option value="">Not sure yet</option>
+                    {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </React.Fragment>
+              )}
+
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Student Services Faculty & Staff</div>
+              <div style={{ marginBottom: advisorChoice === ADVISOR_OTHER_VALUE ? 8 : 6 }}>
+                <AdvisorPicker value={advisorChoice} onChange={setAdvisorChoice} unavailable={unavailable} />
+              </div>
+              {Object.keys(unavailable).length > 0 && advisorChoice !== ADVISOR_OTHER_VALUE && (
+                <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11.5, color: THEME.slate, marginBottom: 14 }}>Names in red aren't available right now.</div>
+              )}
+              {advisorChoice === ADVISOR_OTHER_VALUE && (
+                <input value={advisorOther} onChange={(e) => setAdvisorOther(e.target.value)} placeholder="Advisor's name"
+                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 16 }} />
+              )}
+
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 8 }}>What do you need help with?</div>
+
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, fontWeight: 700, color: THEME.orange, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>Financial Aid</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8, marginBottom: 16 }}>
+                {SERVICES.filter((s) => s.queue === "financial-aid").map((s) => (
+                  <button key={s.code} onClick={() => setService(s.code)} style={{
+                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
+                    background: service === s.code ? "#E6F7FD" : THEME.bg,
+                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
+                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
+                  }}>
+                    <s.Icon size={15} />
+                    <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5 }}>{s.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, fontWeight: 700, color: THEME.primaryDark, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>Student Services</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 18 }}>
+                {SERVICES.filter((s) => s.queue === "student-services").map((s) => (
+                  <button key={s.code} onClick={() => setService(s.code)} style={{
+                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
+                    background: service === s.code ? "#E6F7FD" : THEME.bg,
+                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
+                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
+                  }}>
+                    <s.Icon size={15} />
+                    <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5 }}>{s.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, fontWeight: 700, color: THEME.greenDark, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>Health Sciences</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8, marginBottom: 8 }}>
+                {SERVICES.filter((s) => s.queue === "health-services").map((s) => (
+                  <button key={s.code} onClick={() => setService(s.code)} style={{
+                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
+                    background: service === s.code ? "#E6F7FD" : THEME.bg,
+                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
+                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
+                  }}>
+                    <s.Icon size={15} />
+                    <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5 }}>{s.label}</span>
+                  </button>
+                ))}
+              </div>
+              {service === "H" && (
+                <React.Fragment>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Are you reviewing or submitting a document?</div>
+                  <select value={healthDocAction} onChange={(e) => setHealthDocAction(e.target.value)}
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 14, marginBottom: 18 }}>
+                    <option value="" disabled>Select one…</option>
+                    <option value="Review">Review</option>
+                    <option value="Submit">Submit</option>
+                  </select>
+                </React.Fragment>
+              )}
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, fontWeight: 700, color: THEME.slate, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6, marginTop: 10 }}>Testing</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+                {SERVICES.filter((s) => s.queue === TESTING_QUEUE || s.queue === TQ_QUEUE).map((s) => (
+                  <button key={s.code} onClick={() => setService(s.code)} style={{
+                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
+                    background: service === s.code ? "#E6F7FD" : THEME.bg,
+                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
+                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
+                  }}>
+                    <s.Icon size={15} />
+                    <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5 }}>{s.label}</span>
+                  </button>
+                ))}
+              </div>
+              {service === TESTING_CODE && (
+                <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 14, lineHeight: 1.5 }}>
+                  You'll be added to the Testing Center line and called by Testing Center staff.
+                </div>
+              )}
+              {service === TQ_CODE && (
+                <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 14, lineHeight: 1.5 }}>
+                  A Student Services staff member will answer your testing questions.
+                </div>
+              )}
+              {error && <div style={{ color: THEME.red, fontFamily: "'Inter', sans-serif", fontSize: 12.5, marginBottom: 12 }}>{error}</div>}
+              <button onClick={checkIn} className="ssq-btn-primary" style={{ width: "100%", background: THEME.primary, color: "#fff", border: "none", borderRadius: 999, padding: "12px 0", fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 14, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+                {submitting ? "Checking in…" : <React.Fragment>Get in line <IconChevronRight size={16} /></React.Fragment>}
+              </button>
+            </Panel>
+          ) : (
+            <Panel style={{ padding: 26, textAlign: "center" }}>
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginBottom: 10, textTransform: "uppercase", letterSpacing: 1 }}>Your number</div>
+              <FlapNumber value={myTicket.number} size={52} />
+              <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 13, color: THEME.ink, marginTop: 12 }}>
+                {serviceInfo(myTicket.service).label}
+                {myTicket.studentType && <span style={{ color: THEME.slateDim }}> · {myTicket.studentType === "Guest" ? "Guest" : `${myTicket.studentType} Student`}</span>}
+                {myTicket.healthDocAction && <span style={{ color: THEME.slateDim }}> · {myTicket.healthDocAction}</span>}
+              </div>
+              {myTicket.status === "waiting" && (
+                <div style={{ marginTop: 22, borderTop: `1px solid ${THEME.border}`, paddingTop: 18, display: "flex", justifyContent: "space-around" }}>
+                  <div>
+                    <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 22, color: THEME.primaryDark, fontWeight: 800 }}>{position}</div>
+                    <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slate, marginTop: 2 }}>in line</div>
+                  </div>
+                  <div>
+                    <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 22, color: THEME.primaryDark, fontWeight: 800 }}>~{position * AVG_MINUTES}m</div>
+                    <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slate, marginTop: 2 }}>estimated wait</div>
+                  </div>
+                </div>
+              )}
+              {myTicket.status === "called" && (
+                <div style={{ marginTop: 18, background: "#FDF1E7", border: `1px solid ${THEME.orange}`, borderRadius: 8, padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                  <IconBell size={15} color={THEME.orange} />
+                  <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 13, color: "#9A4A10", fontWeight: 600 }}>You're being called by {myTicket.window} — head to the front desk</span>
+                </div>
+              )}
+              {myTicket.status === "serving" && (
+                <div style={{ marginTop: 18, background: "#EFF7E3", border: `1px solid ${THEME.green}`, borderRadius: 8, padding: "12px 14px" }}>
+                  <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 13, color: THEME.greenDark, fontWeight: 600 }}>Currently being helped by {myTicket.window}</span>
+                </div>
+              )}
+              {myTicket.status === "completed" && (
+                <div style={{ marginTop: 18, fontFamily: "'Inter', sans-serif", fontSize: 13, color: THEME.slate }}>You've been helped. Thanks for stopping by!</div>
+              )}
+              {(myTicket.status === "waiting" || myTicket.status === "called") && (
+                <button onClick={cancelTicket} style={{ marginTop: 20, background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "9px 16px", fontFamily: "'Inter', sans-serif", fontSize: 12.5, cursor: "pointer" }}>
+                  Cancel my ticket
+                </button>
+              )}
+            </Panel>
+          )}
+          <div style={{ marginTop: 20 }}><NowServingBoard tickets={scopedTickets} /></div>
+        </div>
       </div>
       <PageFooter />
     </div>
@@ -1045,18 +1376,18 @@ function StaffLogin({ onSuccess, onBack }) {
     <div style={{ minHeight: "100vh", background: THEME.bg, display: "flex", flexDirection: "column" }}>
       <GlobalStyle />
       <PageHeader onHome={onBack} right={
-        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Testing Center &middot; Staff Console</span>
+        <span style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Staff Console</span>
       } />
       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
         <Panel style={{ padding: 28, width: "100%", maxWidth: 300 }}>
-          <button onClick={onBack} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: THEME.slate, fontFamily: THEME.fontBody, fontSize: 13, cursor: "pointer", marginBottom: 18, padding: 0 }}>
+          <button onClick={onBack} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: THEME.slate, fontFamily: "'Inter', sans-serif", fontSize: 13, cursor: "pointer", marginBottom: 18, padding: 0 }}>
             <IconArrowLeft size={15} /> Back
           </button>
           <IconLock size={20} color={THEME.primaryDark} />
-          <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, color: THEME.ink, marginTop: 12 }}>Staff Console</div>
-          <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slateDim, marginTop: 4, marginBottom: 16 }}>Sign in with your school email. We&rsquo;ll email you a one-time code.</div>
-          {err && <div style={{ color: THEME.red, fontFamily: THEME.fontBody, fontSize: 12, marginBottom: 10 }}>{err}</div>}
-          <button onClick={signIn} disabled={busy} className="ssq-btn-primary" style={{ width: "100%", background: THEME.primary, color: "#fff", border: "none", borderRadius: 999, padding: "10px 0", fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 13, cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1 }}>
+          <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 16, color: THEME.ink, marginTop: 12 }}>Staff Console</div>
+          <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slateDim, marginTop: 4, marginBottom: 16 }}>Sign in with your school email. We&rsquo;ll email you a one-time code.</div>
+          {err && <div style={{ color: THEME.red, fontFamily: "'Inter', sans-serif", fontSize: 12, marginBottom: 10 }}>{err}</div>}
+          <button onClick={signIn} disabled={busy} className="ssq-btn-primary" style={{ width: "100%", background: THEME.primary, color: "#fff", border: "none", borderRadius: 999, padding: "10px 0", fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 13, cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1 }}>
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </Panel>
@@ -1138,11 +1469,11 @@ function ReportsPanel() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-        <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate }}>
+        <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate }}>
           {loading ? "Loading…" : `${tickets.length} tickets over the last ${days} days`}
         </div>
         <select value={days} onChange={(e) => setDays(Number(e.target.value))}
-          style={{ background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "6px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 12 }}>
+          style={{ background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "6px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 12 }}>
           <option value={7}>Last 7 days</option>
           <option value={14}>Last 14 days</option>
           <option value={30}>Last 30 days</option>
@@ -1150,15 +1481,15 @@ function ReportsPanel() {
         </select>
       </div>
       {!connected && (
-        <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.orange }}>
+        <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.orange }}>
           Preview mode — this range only reflects tickets created in this browser tab.
         </div>
       )}
 
       <Panel style={{ padding: 18 }}>
-        <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>Students served per day</div>
+        <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>Students served per day</div>
         {byDay.length === 0 ? (
-          <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slateDim }}>No check-ins in this range.</div>
+          <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slateDim }}>No check-ins in this range.</div>
         ) : (
           <div className="ssq-scrollbar" style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 320, overflowY: "auto" }}>
             {byDay.map((row) => (
@@ -1167,7 +1498,7 @@ function ReportsPanel() {
                 <div style={{ flex: 1, background: THEME.bg, borderRadius: 6, overflow: "hidden", height: 18, display: "flex" }}>
                   <div style={{ width: `${(row.completed / Math.max(1, row.checkedIn)) * 100}%`, background: THEME.green }} />
                 </div>
-                <span style={{ fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.ink, width: 130, textAlign: "right" }}>
+                <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11.5, color: THEME.ink, width: 130, textAlign: "right" }}>
                   {row.completed} of {row.checkedIn} completed
                 </span>
               </div>
@@ -1177,33 +1508,33 @@ function ReportsPanel() {
       </Panel>
 
       <Panel style={{ padding: 18 }}>
-        <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>Completion status (whole range)</div>
+        <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>Completion status (whole range)</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {Object.keys(STATUS_LABELS).map((key) => (
             <div key={key} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, width: 78 }}>{STATUS_LABELS[key]}</span>
+              <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, width: 78 }}>{STATUS_LABELS[key]}</span>
               <div style={{ flex: 1, background: THEME.bg, borderRadius: 6, height: 14 }}>
                 <div style={{ width: `${(statusCounts[key] / maxStatusCount) * 100}%`, background: statusColors[key], height: "100%", borderRadius: 6 }} />
               </div>
-              <span style={{ fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.ink, width: 28, textAlign: "right" }}>{statusCounts[key] || 0}</span>
+              <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11.5, color: THEME.ink, width: 28, textAlign: "right" }}>{statusCounts[key] || 0}</span>
             </div>
           ))}
         </div>
       </Panel>
 
       <Panel style={{ padding: 18 }}>
-        <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>Load per advisor</div>
+        <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>Load per advisor</div>
         {byAdvisor.length === 0 ? (
-          <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slateDim }}>No advisor assignments in this range.</div>
+          <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slateDim }}>No advisor assignments in this range.</div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {byAdvisor.map((row) => (
               <div key={row.name} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, width: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.name}</span>
+                <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, width: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.name}</span>
                 <div style={{ flex: 1, background: THEME.bg, borderRadius: 6, height: 14 }}>
                   <div style={{ width: `${(row.total / maxAdvisorLoad) * 100}%`, background: THEME.primary, height: "100%", borderRadius: 6 }} />
                 </div>
-                <span style={{ fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.ink, width: 90, textAlign: "right" }}>{row.completed}/{row.total} done</span>
+                <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11.5, color: THEME.ink, width: 90, textAlign: "right" }}>{row.completed}/{row.total} done</span>
               </div>
             ))}
           </div>
@@ -1221,14 +1552,14 @@ function StaffConsole({ onExit }) {
   const windowNum = windowChoice === ADVISOR_OTHER_VALUE ? windowOther.trim() : windowChoice;
   const [walkName, setWalkName] = useState("");
   const [walkStudentEmail, setWalkStudentEmail] = useState("");
-  const walkService = TESTING_CODE;
+  const [walkService, setWalkService] = useState(SERVICES[0].code);
   const [walkStudentType, setWalkStudentType] = useState("New");
   const [walkProgramInquiry, setWalkProgramInquiry] = useState("");
   const [walkProgramEnrolled, setWalkProgramEnrolled] = useState("");
   const [walkAdvisorChoice, setWalkAdvisorChoice] = useState("");
   const [walkAdvisorOther, setWalkAdvisorOther] = useState("");
   const [walkHealthDocAction, setWalkHealthDocAction] = useState("");
-  const queueFilter = TESTING_QUEUE; // this console only ever handles the Testing Center
+  const [queueFilter, setQueueFilter] = useState("all");
   const [consoleTab, setConsoleTab] = useState("queue");
   const [offline, setOffline] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -1265,7 +1596,7 @@ function StaffConsole({ onExit }) {
   // so the background poll can run slower.
   usePolling(refresh, POLL_MS.staff);
 
-  const inQueue = (t) => isTestingTicket(t);
+  const inQueue = (t) => queueFilter === "all" || serviceInfo(t.service).queue === queueFilter;
   const queueFilteredTickets = tickets.filter(inQueue);
 
   const waiting = tickets.filter((t) => t.status === "waiting" && inQueue(t)).sort((a, b) => new Date(a.checkinTime) - new Date(b.checkinTime));
@@ -1304,12 +1635,8 @@ function StaffConsole({ onExit }) {
     if (done) setTransferFor(null);
   };
   const resetDay = async () => {
-    const open = tickets.filter((t) => ["waiting", "called", "serving"].includes(t.status));
-    if (open.length === 0) return;
-    if (!window.confirm(`Cancel all ${open.length} open Testing Center ticket(s) for today? Completed tickets stay in your reports.`)) return;
-    for (const t of open) {
-      if (!applyWrite(await staffBackend("setStatus", { id: t.id, status: "cancelled" }))) return; // stop and let staff retry
-    }
+    if (!window.confirm("Clear today's entire queue? This can't be undone.")) return;
+    applyWrite(await staffBackend("reset"));
   };
   const exportCsv = () => {
     const rows = [["Number", "Name", "Student ID", "Student Email", "Student Type", "Service", "Program Inquiry", "Program Enrolled", "Workforce Advisor", "Advisor Email", "Health Doc Action", "Status", "Checked In", "Called", "Representative"]];
@@ -1319,7 +1646,7 @@ function StaffConsole({ onExit }) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `testing-center-queue-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `student-services-queue-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1330,32 +1657,32 @@ function StaffConsole({ onExit }) {
       <PageHeader onHome={onExit} right={
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           {staffAccountName() && (
-            <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slateDim }}>{staffAccountName()}</span>
+            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slateDim }}>{staffAccountName()}</span>
           )}
-          <button onClick={onExit} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: THEME.slate, fontFamily: THEME.fontBody, fontSize: 12.5, cursor: "pointer", padding: 0 }}>
+          <button onClick={onExit} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: THEME.slate, fontFamily: "'Inter', sans-serif", fontSize: 12.5, cursor: "pointer", padding: 0 }}>
             <IconLogOut size={14} /> Sign out
           </button>
         </div>
       } />
-      <div style={{ flex: 1, padding: "22px var(--ssq-pad, 16px) 20px" }}>
+      <div style={{ flex: 1, padding: "22px 16px 20px" }}>
         <div style={{ maxWidth: 900, margin: "0 auto" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-              <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, letterSpacing: 2, color: THEME.primaryDark, textTransform: "uppercase" }}>Testing Center Console</div>
-              <div className="ssq-tabs" style={{ display: "flex", gap: 4, background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 999, padding: 3 }}>
+              <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, letterSpacing: 2, color: THEME.primaryDark, textTransform: "uppercase" }}>Staff Console</div>
+              <div style={{ display: "flex", gap: 4, background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 999, padding: 3 }}>
                 {[{ id: "queue", label: "Queue" }, { id: "reports", label: "Reports" }, ...(ADVISOR_TOOLS ? [{ id: "advisors", label: "Advisors" }] : [])].map((t) => (
                   <React.Fragment key={t.id}>
                     <button onClick={() => setConsoleTab(t.id)} style={{
                       padding: "5px 14px", borderRadius: 999, cursor: "pointer", border: "none",
                       background: consoleTab === t.id ? THEME.panel : "transparent",
                       color: consoleTab === t.id ? THEME.primaryDark : THEME.slate,
-                      fontFamily: THEME.fontBody, fontSize: 12, fontWeight: 600,
+                      fontFamily: "'Inter', sans-serif", fontSize: 12, fontWeight: 600,
                       boxShadow: consoleTab === t.id ? "0 1px 2px rgba(20,40,50,0.12)" : "none",
                     }}>
                       {t.label}
                     </button>
                     {t.id === "reports" && ADVISOR_TOOLS && isTestingStaff && (
-                      <a href="/testing/" target="_blank" rel="noopener noreferrer" title="Opens the Testing Center queue in a new tab" style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "5px 14px", borderRadius: 999, textDecoration: "none", color: THEME.primaryDark, fontFamily: THEME.fontBody, fontSize: 12, fontWeight: 600 }}>
+                      <a href="/testing/" target="_blank" rel="noopener noreferrer" title="Opens the Testing Center queue in a new tab" style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "5px 14px", borderRadius: 999, textDecoration: "none", color: THEME.primaryDark, fontFamily: "'Inter', sans-serif", fontSize: 12, fontWeight: 600 }}>
                         Testing Center &#8599;
                       </a>
                     )}
@@ -1364,10 +1691,10 @@ function StaffConsole({ onExit }) {
               </div>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button onClick={refresh} style={{ display: "flex", alignItems: "center", gap: 6, background: THEME.panel, border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 8, padding: "7px 12px", fontFamily: THEME.fontBody, fontSize: 12, cursor: "pointer" }}>
+              <button onClick={refresh} style={{ display: "flex", alignItems: "center", gap: 6, background: THEME.panel, border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 8, padding: "7px 12px", fontFamily: "'Inter', sans-serif", fontSize: 12, cursor: "pointer" }}>
                 <IconRefresh size={13} /> Refresh
               </button>
-              <button onClick={exportCsv} style={{ display: "flex", alignItems: "center", gap: 6, background: THEME.panel, border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 8, padding: "7px 12px", fontFamily: THEME.fontBody, fontSize: 12, cursor: "pointer" }}>
+              <button onClick={exportCsv} style={{ display: "flex", alignItems: "center", gap: 6, background: THEME.panel, border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 8, padding: "7px 12px", fontFamily: "'Inter', sans-serif", fontSize: 12, cursor: "pointer" }}>
                 <IconDownload size={13} /> Export CSV
               </button>
             </div>
@@ -1375,86 +1702,121 @@ function StaffConsole({ onExit }) {
           <ConnectionBanner connected={connected} />
           <ReconnectingBanner show={offline} hasLoaded={loaded} />
           {consoleTab === "queue" && (<>
-          <div className="ssq-staff-grid" style={{ display: "grid", gridTemplateColumns: "minmax(260px, clamp(260px, 26vw, 440px)) minmax(0, 1fr)", gap: 18 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 18 }}>
+            {[{ id: "all", label: "All Queues" }, ...QUEUES].map((q) => (
+              <button key={q.id} onClick={() => setQueueFilter(q.id)} style={{
+                padding: "8px 16px", borderRadius: 999, cursor: "pointer",
+                background: queueFilter === q.id ? THEME.primary : THEME.panel,
+                border: `1px solid ${queueFilter === q.id ? THEME.primary : THEME.border}`,
+                color: queueFilter === q.id ? "#fff" : THEME.ink,
+                fontFamily: "'Inter', sans-serif", fontSize: 12.5, fontWeight: 600
+              }}>
+                {q.label}
+              </button>
+            ))}
+          </div>
+          <div className="ssq-staff-grid" style={{ display: "grid", gridTemplateColumns: "minmax(260px, 320px) 1fr", gap: 18 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <NowServingBoard tickets={queueFilteredTickets} />
               <Panel style={{ padding: 18 }}>
-                <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>
-                  Call next student <span style={{ color: THEME.slate, fontWeight: 500 }}>· Testing Center</span>
+                <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>
+                  Call next student {queueFilter !== "all" && <span style={{ color: THEME.slate, fontWeight: 500 }}>· {queueInfo(queueFilter).label}</span>}
                 </div>
-                <div style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slate, marginBottom: 6 }}>Your name</div>
+                <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slate, marginBottom: 6 }}>Your name</div>
                 <select value={windowChoice} onChange={(e) => setWindowChoice(e.target.value)}
-                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: windowChoice === ADVISOR_OTHER_VALUE ? 8 : 14 }}>
+                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: windowChoice === ADVISOR_OTHER_VALUE ? 8 : 14 }}>
                   <option value="" disabled>Select your name…</option>
                   {ADVISORS.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
                   <option value={ADVISOR_OTHER_VALUE}>Other — type name</option>
                 </select>
                 {windowChoice === ADVISOR_OTHER_VALUE && (
                   <input value={windowOther} onChange={(e) => setWindowOther(e.target.value)} placeholder="Your name"
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 14 }} />
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 14 }} />
                 )}
-                <button onClick={callNext} className="ssq-btn-primary" style={{ width: "100%", background: THEME.primary, color: "#fff", border: "none", borderRadius: 999, padding: "10px 0", fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+                <button onClick={callNext} className="ssq-btn-primary" style={{ width: "100%", background: THEME.primary, color: "#fff", border: "none", borderRadius: 999, padding: "10px 0", fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
                   Call next ({waiting.length} waiting)
                 </button>
               </Panel>
               <Panel style={{ padding: 18 }}>
-                <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
-                  <IconPlusCircle size={13} /> Add walk-in (Testing Center)
+                <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
+                  <IconPlusCircle size={13} /> Add walk-in
                 </div>
                 <input value={walkName} onChange={(e) => setWalkName(e.target.value)} placeholder="Student name"
-                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }} />
+                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }} />
                 <input type="email" value={walkStudentEmail} onChange={(e) => setWalkStudentEmail(e.target.value)} placeholder="Student email (optional — for notification)"
-                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }} />
+                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }} />
+                <select value={walkService} onChange={(e) => setWalkService(e.target.value)}
+                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }}>
+                  {SERVICES.filter((s) => s.queue !== TESTING_QUEUE).map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
+                </select>
                 <select value={walkStudentType} onChange={(e) => setWalkStudentType(e.target.value)}
-                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }}>
+                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }}>
                   <option value="New">New Student</option>
                   <option value="Returning">Returning Student</option>
                   <option value="Guest">Guest</option>
                 </select>
                 {(walkStudentType === "New" || walkStudentType === "Guest") && (
                   <select value={walkProgramInquiry} onChange={(e) => setWalkProgramInquiry(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }}>
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }}>
                     <option value="">Program inquiry: not sure yet</option>
                     {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
                 )}
                 {walkStudentType === "Returning" && (
                   <select value={walkProgramEnrolled} onChange={(e) => setWalkProgramEnrolled(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }}>
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }}>
                     <option value="">Program enrolled…</option>
                     {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
                 )}
-                <button onClick={addWalkIn} style={{ width: "100%", background: "none", color: THEME.ink, border: `1px solid ${THEME.border}`, borderRadius: 999, padding: "9px 0", fontFamily: THEME.fontBody, fontWeight: 600, fontSize: 12.5, cursor: "pointer" }}>
+                {walkService === "H" && (
+                  <select value={walkHealthDocAction} onChange={(e) => setWalkHealthDocAction(e.target.value)}
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 10 }}>
+                    <option value="" disabled>Review or submit?</option>
+                    <option value="Review">Review</option>
+                    <option value="Submit">Submit</option>
+                  </select>
+                )}
+                {/* ADVISOR-WALKIN-START */}
+                <div style={{ marginBottom: 8 }}>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slate, marginBottom: 4 }}>Workforce advisor</div>
+                  <AdvisorPicker compact value={walkAdvisorChoice} onChange={setWalkAdvisorChoice} unavailable={unavailable} nonePlaceholder="Workforce advisor: n/a" maxHeight={150} />
+                </div>
+                {walkAdvisorChoice === ADVISOR_OTHER_VALUE && (
+                  <input value={walkAdvisorOther} onChange={(e) => setWalkAdvisorOther(e.target.value)} placeholder="Advisor's name"
+                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: "'Inter', sans-serif", fontSize: 13, marginBottom: 8 }} />
+                )}
+                {/* ADVISOR-WALKIN-END */}
+                <button onClick={addWalkIn} style={{ width: "100%", background: "none", color: THEME.ink, border: `1px solid ${THEME.border}`, borderRadius: 999, padding: "9px 0", fontFamily: "'Inter', sans-serif", fontWeight: 600, fontSize: 12.5, cursor: "pointer" }}>
                   Add to queue
                 </button>
               </Panel>
-              <button onClick={resetDay} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.red, borderRadius: 999, padding: "9px 0", fontFamily: THEME.fontBody, fontSize: 12, cursor: "pointer" }}>
-                Clear open Testing Center tickets
+              <button onClick={resetDay} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.red, borderRadius: 999, padding: "9px 0", fontFamily: "'Inter', sans-serif", fontSize: 12, cursor: "pointer" }}>
+                Reset today's queue
               </button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <Panel style={{ padding: 18 }}>
-                <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 4 }}>In progress ({inProgress.length})</div>
+                <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 4 }}>In progress ({inProgress.length})</div>
                 {inProgress.length === 0 ? (
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slateDim, padding: "10px 0" }}>Nobody's been called yet.</div>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slateDim, padding: "10px 0" }}>Nobody's been called yet.</div>
                 ) : (
                   <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
                     {inProgress.map((t) => (
                       <div key={t.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px" }}>
                         <div>
                           <Mono size={15}>{t.number}</Mono>
-                          <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginLeft: 10 }}>{t.name}</span>
+                          <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate, marginLeft: 10 }}>{t.name}</span>
                           {t.studentType && <StudentTypeBadge type={t.studentType} />}
-                          <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>{t.window}</span>
+                          <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>{t.window}</span>
                           {(t.programInquiry || t.programEnrolled) && (
-                            <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>· {t.programInquiry || t.programEnrolled}</span>
+                            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>· {t.programInquiry || t.programEnrolled}</span>
                           )}
                           {t.healthDocAction && (
-                            <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>· {t.healthDocAction}</span>
+                            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>· {t.healthDocAction}</span>
                           )}
                           {t.workforceAdvisor && (
-                            <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>· Advisor: {t.workforceAdvisor}</span>
+                            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim, marginLeft: 8 }}>· Advisor: {t.workforceAdvisor}</span>
                           )}
                         </div>
                         <div style={{ display: "flex", gap: 6 }}>
@@ -1481,37 +1843,37 @@ function StaffConsole({ onExit }) {
                 )}
               </Panel>
               <Panel style={{ padding: 18 }}>
-                <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 4 }}>Waiting ({waiting.length})</div>
+                <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 4 }}>Waiting ({waiting.length})</div>
                 {waiting.length === 0 ? (
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slateDim, padding: "10px 0" }}>Queue is empty.</div>
+                  <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 12.5, color: THEME.slateDim, padding: "10px 0" }}>Queue is empty.</div>
                 ) : (
                   <div className="ssq-scrollbar" style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8, maxHeight: 380, overflowY: "auto" }}>
                     {waiting.map((t, i) => (
                       <div key={t.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px" }}>
                         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", rowGap: 4, gap: 10 }}>
-                          <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim, width: 18 }}>{i + 1}</span>
+                          <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim, width: 18 }}>{i + 1}</span>
                           <Mono size={15}>{t.number}</Mono>
-                          <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate }}>{t.name}</span>
+                          <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slate }}>{t.name}</span>
                           {t.studentType && <StudentTypeBadge type={t.studentType} />}
-                          <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim }}>{serviceInfo(t.service).label}</span>
+                          <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim }}>{serviceInfo(t.service).label}</span>
                           {(t.programInquiry || t.programEnrolled) && (
-                            <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim }}>· {t.programInquiry || t.programEnrolled}</span>
+                            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim }}>· {t.programInquiry || t.programEnrolled}</span>
                           )}
                           {t.healthDocAction && (
-                            <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim }}>· {t.healthDocAction}</span>
+                            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim }}>· {t.healthDocAction}</span>
                           )}
                           {t.workforceAdvisor && (
-                            <span style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim }}>· Advisor: {t.workforceAdvisor}</span>
+                            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim }}>· Advisor: {t.workforceAdvisor}</span>
                           )}
                         </div>
                         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-                          <span style={{ display: "flex", alignItems: "center", gap: 4, fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slateDim }}>
+                          <span style={{ display: "flex", alignItems: "center", gap: 4, fontFamily: "'Inter', sans-serif", fontSize: 11, color: THEME.slateDim }}>
                             <IconClock size={11} /> {elapsedMin(t.checkinTime)}m
                           </span>
                           <button onClick={() => callStudent(t.id)} disabled={!windowNum.trim()} title={windowNum.trim() ? "Call this student" : "Enter your name first"} style={{
                             background: windowNum.trim() ? THEME.primary : THEME.border, border: "none", color: "#fff", borderRadius: 6,
                             padding: "5px 10px", cursor: windowNum.trim() ? "pointer" : "not-allowed",
-                            fontFamily: THEME.fontBody, fontSize: 11.5, fontWeight: 600
+                            fontFamily: "'Inter', sans-serif", fontSize: 11.5, fontWeight: 600
                           }}>
                             Call
                           </button>
@@ -1590,7 +1952,7 @@ function QueueDisplay({ onExit }) {
         <div style={{ padding: "18px clamp(16px, 4vw, 40px)", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
           <img src={LOGO_CCPS} alt="Collier County Public Schools — Workforce Education" style={{ height: 46 }} />
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontFamily: THEME.fontHead, fontWeight: 800, fontSize: "clamp(18px, 3vw, 22px)", color: THEME.ink }}>Testing Center &middot; Now Calling</div>
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 800, fontSize: "clamp(18px, 3vw, 22px)", color: THEME.ink }}>Now Calling</div>
             <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 15, color: THEME.slate }}>
               {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
             </div>
@@ -1604,17 +1966,17 @@ function QueueDisplay({ onExit }) {
         {!connected && (
           <div style={{ maxWidth: 640, margin: "0 auto 24px", display: "flex", alignItems: "center", gap: 8, background: "#FDF1E7", border: `1px solid ${THEME.orange}`, borderRadius: 8, padding: "10px 14px" }}>
             <IconWifiOff size={14} color={THEME.orange} />
-            <span style={{ fontFamily: THEME.fontBody, fontSize: 13, color: "#9A4A10" }}>Preview mode — not connected to your Microsoft List.</span>
+            <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 13, color: "#9A4A10" }}>Preview mode — not connected to your Microsoft List.</span>
           </div>
         )}
 
         {active.length === 0 ? (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "60vh", textAlign: "center" }}>
             <IconBell size={48} color={THEME.slateDim} />
-            <div style={{ fontFamily: THEME.fontDisplay, fontWeight: 700, fontSize: 28, color: THEME.slate, marginTop: 20 }}>
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: 28, color: THEME.slate, marginTop: 20 }}>
               Please have a seat
             </div>
-            <div style={{ fontFamily: THEME.fontBody, fontSize: 16, color: THEME.slateDim, marginTop: 8 }}>
+            <div style={{ fontFamily: "'Inter', sans-serif", fontSize: 16, color: THEME.slateDim, marginTop: 8 }}>
               We'll call your number here when it's your turn.
             </div>
           </div>
@@ -1631,24 +1993,24 @@ function QueueDisplay({ onExit }) {
               }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
                   <span style={{
-                    fontFamily: THEME.fontBody, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1,
+                    fontFamily: "'Inter', sans-serif", fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1,
                     color: t.status === "serving" ? THEME.greenDark : THEME.orange,
                     display: "flex", alignItems: "center", gap: 6
                   }}>
                     <PulseDot color={t.status === "serving" ? THEME.green : THEME.orange} />
                     {t.status === "serving" ? "In progress" : "Please come forward"}
                   </span>
-                  <span style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slateDim }}>{serviceInfo(t.service).label}</span>
+                  <span style={{ fontFamily: "'Inter', sans-serif", fontSize: 12, color: THEME.slateDim }}>{serviceInfo(t.service).label}</span>
                 </div>
                 <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: 16 }}>
                   <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 800, fontSize: "clamp(34px, 8vw, 56px)", color: THEME.primaryDark, lineHeight: 1 }}>
                     {t.number}
                   </div>
-                  <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: "clamp(18px, 4vw, 26px)", color: THEME.ink }}>
+                  <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 700, fontSize: "clamp(18px, 4vw, 26px)", color: THEME.ink }}>
                     {(t.name || "").trim().split(" ")[0]}
                   </div>
                 </div>
-                <div style={{ fontFamily: THEME.fontHead, fontSize: "clamp(16px, 3vw, 20px)", fontWeight: 600, color: THEME.ink, marginTop: 10 }}>
+                <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: "clamp(16px, 3vw, 20px)", fontWeight: 600, color: THEME.ink, marginTop: 10 }}>
                   {t.window || "—"}
                 </div>
               </div>
@@ -1657,7 +2019,7 @@ function QueueDisplay({ onExit }) {
         )}
       </div>
 
-      <div style={{ textAlign: "center", padding: "16px 0 28px", fontFamily: THEME.fontBody, fontSize: 13, color: THEME.slateDim }}>
+      <div style={{ textAlign: "center", padding: "16px 0 28px", fontFamily: "'Inter', sans-serif", fontSize: 13, color: THEME.slateDim }}>
         {waitingCount} {waitingCount === 1 ? "person" : "people"} waiting
       </div>
     </div>
@@ -1668,8 +2030,8 @@ function getInitialView() {
   try {
     const params = new URLSearchParams(window.location.search);
     if (params.has("display") || params.get("view") === "display") return "display";
-    if (params.has("student") || params.get("view") === "student") window.location.replace("/?student");
-    if (params.has("guest") || params.get("view") === "guest") window.location.replace("/?guest");
+    if (params.has("student") || params.get("view") === "student") return "student";
+    if (params.has("guest") || params.get("view") === "guest") return "guest";
   } catch (e) { /* ignore */ }
   return "landing";
 }
@@ -1689,6 +2051,8 @@ function App() {
   };
 
   if (view === "landing") return <Landing onPick={setView} />;
+  if (view === "student") return <StudentView key="student" onBack={goLanding} />;
+  if (view === "guest") return <StudentView key="guest" guest onBack={goLanding} />;
   if (view === "display") return <QueueDisplay onExit={goLanding} />;
   if (view === "staff") {
     if (!staffAuthed) return <StaffLogin onSuccess={() => setStaffAuthed(true)} onBack={goLanding} />;
@@ -1697,7 +2061,6 @@ function App() {
   return null;
 }
 
-if (window.SSQ && GATEWAY_URL) window.SSQ.syncBrand(GATEWAY_URL);
 ReactDOM.createRoot(document.getElementById("ssq-root")).render(<App />);
 
 </script>
