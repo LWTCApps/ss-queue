@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Student Services Queue</title>
+<title>Testing Center Queue</title>
 <meta name="theme-color" content="#00AEEF">
 <!-- Tab icon: a white "take a number" ticket on the brand blue. Inline so it needs no extra file. -->
-<link rel="icon" href="assets/logos/svg/lwtc-icon-cluster.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/logos/svg/lwtc-icon-cluster.svg" type="image/svg+xml">
 </head>
 <body>
 <div id="ssq-root"></div>
@@ -14,8 +14,8 @@
 <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone@7/babel.min.js" crossorigin></script>
-<script src="Data/queue-data.js"></script>
-<script src="Data/ssq-shared.js"></script>
+<script src="/Data/queue-data.js"></script>
+<script src="/Data/ssq-shared.js"></script>
 
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
@@ -134,6 +134,9 @@ const AVG_MINUTES = 7;
 // Set to "" to run in local preview mode (data stays in this browser tab).
 // -----------------------------------------------------------------------
 const GATEWAY_URL = "/api";
+// Testing Center staff use their OWN routes (/api/testing/staff/*), protected by their own
+// Cloudflare Access application, and the Worker only returns Testing Center tickets there.
+const STAFF_BASE = GATEWAY_URL ? `${GATEWAY_URL}/testing` : "";
 
 // -----------------------------------------------------------------------
 // PERFORMANCE: read traffic (the "getState" polling every screen does on
@@ -262,7 +265,7 @@ function advisorEmailFor(name) {
 }
 // ---------- Advisor availability ----------
 // The Testing Center sub page turns the advisor tools off.
-const ADVISOR_TOOLS = true;
+const ADVISOR_TOOLS = false; // advisor availability, transfer and the Testing Center link are main-console only
 // An advisor is identified by email when they have one, otherwise by name (lower-case). This must match the Worker.
 function advisorKey(a) { return String((a && (a.email || a.name)) || "").trim().toLowerCase(); }
 // The public /api/advisors list says who is unavailable right now (no personal data): { [key]: { back } }.
@@ -364,18 +367,16 @@ function previewCall(action, payload) {
 
 let staffEmail = "";
 let staffIsTesting = false; // is this signed-in person a Testing Center staff member? (shows the console link)
-let staffIsAdmin = false;   // is this person a site admin? (shows the Admin tab; the Worker re-checks on every admin call)
 function staffAccountName() { return staffEmail; }
 
 async function staffWhoAmI() {
   if (!GATEWAY_URL) return false;
   try {
-    const res = await fetch(`${GATEWAY_URL}/staff/me`, { credentials: "same-origin", redirect: "manual", cache: "no-store" });
+    const res = await fetch(`${STAFF_BASE}/staff/me`, { credentials: "same-origin", redirect: "manual", cache: "no-store" });
     if (res.ok && res.type !== "opaqueredirect") {
       const j = await res.json();
       staffEmail = j.email || "";
       staffIsTesting = !!j.testingCenter;
-      staffIsAdmin = !!j.admin;
       return true;
     }
   } catch (e) { /* not signed in */ }
@@ -385,7 +386,7 @@ async function staffWhoAmI() {
 function staffSignIn() {
   return new Promise((resolve, reject) => {
     if (!GATEWAY_URL) { reject(new Error("no-gateway-url")); return; }
-    const w = window.open(`${GATEWAY_URL}/staff/login`, "ssq-staff-login", "width=520,height=680");
+    const w = window.open(`${STAFF_BASE}/staff/login`, "ssq-staff-login", "width=520,height=680");
     if (!w) { reject(new Error("popup-blocked")); return; }
     let finished = false;
     const finish = (fn, v) => { if (finished) return; finished = true; window.removeEventListener("message", onMsg); clearInterval(timer); fn(v); };
@@ -407,7 +408,6 @@ function staffSignIn() {
 async function staffSignOut() {
   staffEmail = "";
   staffIsTesting = false;
-  staffIsAdmin = false;
   try { await fetch("/cdn-cgi/access/logout", { credentials: "include", mode: "no-cors" }); } catch (e) { /* ignore */ }
 }
 
@@ -434,7 +434,7 @@ async function callPublicGateway(action, payload = {}) {
 
 async function callDisplayGateway() {
   if (!GATEWAY_URL) throw new Error("no-gateway-url");
-  const res = await fetch(`${GATEWAY_URL}/display`, { cache: "no-store" });
+  const res = await fetch(`${GATEWAY_URL}/display?queue=testing`, { cache: "no-store" });
   if (!res.ok) throw new Error(`gateway-http-${res.status}`);
   return res.json();
 }
@@ -444,7 +444,7 @@ async function callStaffGateway(action, payload = {}) {
   const path = action === "report" ? "/staff/report"
     : (action === "getAdvisors" || action === "setOverride" || action === "setSchedule") ? "/staff/advisors"
     : "/staff/action";
-  const res = await fetch(`${GATEWAY_URL}${path}`, {
+  const res = await fetch(`${STAFF_BASE}${path}`, {
     method: "POST",
     credentials: "same-origin",
     redirect: "manual",
@@ -479,31 +479,31 @@ async function backend(action, payload) {
   }
 }
 
-// Main page never shows Testing Center tickets to staff or on the lobby display.
-// (The Worker also filters server-side; this is a second layer and covers preview mode.)
+// This sub page shows ONLY Testing Center tickets. The Worker already filters server-side
+// (/api/testing/staff/* and /api/display?queue=testing); this is a second layer.
 // A null result means the gateway call failed: pass it through so the screen keeps what it has.
-function withoutTesting(data) {
+function onlyTesting(data) {
   if (!data || !Array.isArray(data.tickets)) return data;
-  return { ...data, tickets: data.tickets.filter((t) => !isTestingTicket(t)) };
+  return { ...data, tickets: data.tickets.filter((t) => isTestingTicket(t)) };
 }
 
 async function displayBackend() {
   try {
-    const data = withoutTesting(await callDisplayGateway());
+    const data = onlyTesting(await callDisplayGateway());
     return { data, connected: true };
   } catch (e) {
     const r = gatewayFailure("getState", {}, e);
-    return { ...r, data: withoutTesting(r.data) };
+    return { ...r, data: onlyTesting(r.data) };
   }
 }
 
 async function staffBackend(action, payload) {
   try {
-    const data = withoutTesting(await callStaffGateway(action, payload));
+    const data = onlyTesting(await callStaffGateway(action, payload));
     return { data, connected: true };
   } catch (e) {
     const r = gatewayFailure(action, payload, e);
-    return { ...r, data: withoutTesting(r.data) };
+    return { ...r, data: onlyTesting(r.data) };
   }
 }
 
@@ -974,322 +974,13 @@ function AdvisorsPanel() {
 
 // ---------- Landing ----------
 
-// ---------- Admin: branding + data backend (site admins only) ----------
-// Talks to POST /api/staff/admin. The Worker re-checks everything (who you are, every readiness check, the typed
-// confirmation, the acknowledgements), so the disabled buttons here are a convenience, not the safeguard.
-async function adminCall(action, payload = {}) {
-  if (!GATEWAY_URL) return { ok: false, status: 0, data: { error: "preview" } };
-  try {
-    const res = await fetch(`${GATEWAY_URL}/staff/admin`, {
-      method: "POST", credentials: "same-origin", redirect: "manual",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, ...payload }),
-    });
-    if (res.type === "opaqueredirect" || res.status === 401) {
-      window.dispatchEvent(new Event("ssq-session-expired"));
-      return { ok: false, status: 401, data: { error: "not-signed-in" } };
-    }
-    let data = null;
-    try { data = await res.json(); } catch (e) { /* no body */ }
-    return { ok: res.ok, status: res.status, data: data || {} };
-  } catch (e) {
-    return { ok: false, status: 0, data: { error: "network" } };
-  }
-}
-
-const ADMIN_ERRORS = {
-  "checks-not-passing": "Not every required check is passing yet, so the switch was refused. Run the checks again and fix anything marked in red.",
-  "bad-confirm": "The confirmation text didn't match exactly.",
-  "acks-missing": "Tick every acknowledgement first.",
-  "already-active": "The site is already running on Cloudflare.",
-  "not-active": "The site is not running on Cloudflare.",
-  "import-failed": "Couldn't copy today's queue from Power Automate, so nothing was changed. Try again, or switch without copying.",
-  "flow-unreachable": "Power Automate did not answer, so the roll-back was not done. Fix the flow, or tick \"Roll back anyway\".",
-  "flow-not-configured": "FLOW_URL is not set on the Worker, so there is nothing to roll back to.",
-  "kv-not-configured": "The ADVISOR_KV storage binding is missing on the Worker.",
-  "cf-database-not-bound": "The D1 database (DB) is not bound to the Worker.",
-  "config-unavailable": "Site settings could not be read just now. Try again in a moment.",
-  "not-admin": "Your account is not a site admin.",
-  "network": "Couldn't reach the Worker.",
-  "preview": "Not available in preview mode.",
-};
-const adminMsg = (data) => ADMIN_ERRORS[data && data.error] || `Something went wrong (${(data && data.error) || "unknown"}).`;
-
-const ADMIN_SETUP_STEPS = [
-  { title: "Create the database", body: "Cloudflare dashboard > Storage & databases > D1 SQL database > Create database. Name it, for example, ssq-queue." },
-  { title: "Bind it to the Worker", body: "Worker > Settings > Bindings > Add > D1 database. Variable name must be exactly DB. Pick the database from step 1." },
-  { title: "Check the settings storage", body: "The KV namespace you already use for advisor schedules (variable ADVISOR_KV) also holds these site settings. It must stay bound." },
-  { title: "Create the encryption key", body: "Student names, IDs and e-mails are encrypted before they are saved. Make a key of 32 random bytes, base64 encoded, and add it as a SECRET named DATA_ENCRYPTION_KEY (Worker > Settings > Variables and Secrets > Type: Secret).", code: "openssl rand -base64 32" },
-  { title: "Keep a copy of the key", body: "Store the same value in the college's password vault. Without it, saved student names, IDs and e-mails cannot be recovered, and a lost key cannot be reissued." },
-  { title: "E-mail stays on Resend", body: "Nothing to change if Resend already sends your e-mail: the Worker uses the same Resend binding (EMAIL or RESEND) or secret (RESEND_API_KEY with RESEND_FROM). If Resend ever fails, the Worker asks the Power Automate flow to send that e-mail instead (flow action sendEmail)." },
-  { title: "Leave Power Automate in place", body: "Keep FLOW_URL and FLOW_SECRET on the Worker and keep the flow turned on. They are your way back. Turn the flow off only after Cloudflare has run cleanly for a while." },
-  { title: "Deploy, then run the checks", body: "After saving the variables, deploy the Worker. On this screen press Run checks, then Create database tables (first time only). When every required line is green the switch unlocks." },
-];
-
-function AdminCheckRow({ c }) {
-  const good = c.ok;
-  const color = good ? THEME.greenDark : c.level === "required" ? THEME.red : THEME.orange;
-  const mark = good ? "✓" : c.level === "required" ? "✗" : "!";
+function LandingCard({ onClick, bg, icon, title, text }) {
   return (
-    <div style={{ display: "flex", gap: 10, padding: "8px 0", borderBottom: `1px dashed ${THEME.border}`, alignItems: "flex-start" }}>
-      <span aria-hidden="true" style={{ flex: "0 0 22px", height: 22, borderRadius: 11, background: color, color: "#fff", fontFamily: THEME.fontBody, fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>{mark}</span>
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontFamily: THEME.fontBody, fontSize: 13.5, fontWeight: 600, color: THEME.ink }}>
-          {c.label}
-          {c.level === "recommended" && <span style={{ fontWeight: 500, color: THEME.slate }}> (recommended)</span>}
-        </div>
-        <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, lineHeight: 1.5 }}>{c.detail}</div>
-      </div>
-      <span className="ssq-sr-only" style={{ position: "absolute", left: -9999 }}>{good ? "passing" : "not passing"}</span>
-    </div>
-  );
-}
-
-function AdminPanel() {
-  const [info, setInfo] = useState(null);
-  const [checks, setChecks] = useState(null);
-  const [busy, setBusy] = useState("");
-  const [note, setNote] = useState(null);            // { kind: "ok" | "err", text }
-  const [brandPick, setBrandPick] = useState("");
-  const [acks, setAcks] = useState({});
-  const [importToday, setImportToday] = useState(true);
-  const [typed, setTyped] = useState("");
-  const [force, setForce] = useState(false);
-  const [showGuide, setShowGuide] = useState(false);
-
-  const load = useCallback(async () => {
-    const r = await adminCall("adminGet");
-    if (r.ok) { setInfo(r.data); setBrandPick((p) => p || r.data.brand || "classic"); return true; }
-    if (r.status !== 401) setNote({ kind: "err", text: adminMsg(r.data) });
-    return false;
-  }, []);
-  useEffect(() => { load(); }, [load]);
-
-  const runChecks = async (keepNote) => {
-    setBusy("checks"); if (keepNote !== true) setNote(null);
-    const r = await adminCall("adminChecks");
-    setBusy("");
-    if (r.ok) setChecks(r.data); else setNote({ kind: "err", text: adminMsg(r.data) });
-  };
-  const initDb = async () => {
-    setBusy("init"); setNote(null);
-    const r = await adminCall("adminInitDb");
-    setBusy("");
-    if (r.ok) { setChecks(r.data); setNote({ kind: "ok", text: "Database tables are ready." }); }
-    else setNote({ kind: "err", text: adminMsg(r.data) });
-  };
-  const saveBrand = async () => {
-    setBusy("brand"); setNote(null);
-    const r = await adminCall("adminSetBrand", { brand: brandPick });
-    setBusy("");
-    if (r.ok) {
-      if (window.SSQ) window.SSQ.remember(brandPick);
-      setNote({ kind: "ok", text: "Saved. Reloading with the new look..." });
-      setTimeout(() => window.location.reload(), 600);
-    } else setNote({ kind: "err", text: adminMsg(r.data) });
-  };
-  const activate = async () => {
-    setBusy("activate"); setNote(null);
-    const r = await adminCall("adminActivate", { confirm: typed, acks: Object.keys(acks).filter((k) => acks[k]), importToday });
-    setBusy("");
-    if (r.ok) {
-      setNote({ kind: "ok", text: `The site now runs on Cloudflare.${r.data.imported ? ` ${r.data.imported} of today's tickets were copied across.` : ""} Staff and students may need to refresh.` });
-      setTyped(""); setAcks({}); await load(); await runChecks(true);
-    } else {
-      if (r.data && r.data.checks) setChecks(r.data);
-      setNote({ kind: "err", text: adminMsg(r.data) });
-    }
-  };
-  const rollback = async () => {
-    setBusy("rollback"); setNote(null);
-    const r = await adminCall("adminRollback", { confirm: typed, force });
-    setBusy("");
-    if (r.ok) { setNote({ kind: "ok", text: "Rolled back. The site is using Power Automate and the SharePoint list again." }); setTyped(""); setForce(false); await load(); }
-    else setNote({ kind: "err", text: adminMsg(r.data) });
-  };
-  const exportData = async () => {
-    setBusy("export"); setNote(null);
-    const r = await adminCall("adminExport", { days: 30 });
-    setBusy("");
-    if (!r.ok) { setNote({ kind: "err", text: adminMsg(r.data) }); return; }
-    const cols = ["queueDate", "number", "service", "status", "name", "studentId", "studentEmail", "studentType", "programInquiry", "programEnrolled", "workforceAdvisor", "advisorEmail", "healthDocAction", "window", "checkinTime", "calledTime"];
-    const esc = (v) => { let s = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-    const csv = [cols.join(","), ...(r.data.rows || []).map((row) => cols.map((c) => esc(row[c])).join(","))].join("\r\n");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    a.download = `cloudflare-queue-export-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a); a.click(); a.remove();
-  };
-
-  const onCf = !!info && info.backend === "cloudflare";
-  const required = checks ? checks.checks.filter((c) => c.level === "required") : [];
-  const ready = !!checks && checks.ready;
-  const needAcks = checks ? checks.acks : [];
-  const allAcked = needAcks.length > 0 && needAcks.every((a) => acks[a.id]);
-  const canActivate = ready && allAcked && typed.trim() === "SWITCH TO CLOUDFLARE" && !busy;
-  const canRollback = typed.trim() === "ROLL BACK" && !busy;
-  const brands = (window.SSQ && window.SSQ.BRANDS) || {};
-
-  const btn = (kind, disabled) => ({
-    padding: "9px 16px", borderRadius: 8, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.5 : 1,
-    fontFamily: THEME.fontBody, fontSize: 13, fontWeight: 600,
-    border: `1px solid ${kind === "danger" ? THEME.red : kind === "primary" ? THEME.primary : THEME.border}`,
-    background: kind === "danger" ? THEME.red : kind === "primary" ? THEME.primary : THEME.panel,
-    color: kind === "danger" || kind === "primary" ? "#fff" : THEME.ink,
-  });
-  const h = { fontFamily: THEME.fontHead, fontSize: 15, fontWeight: 700, color: THEME.ink, marginBottom: 4 };
-  const p = { fontFamily: THEME.fontBody, fontSize: 13, color: THEME.slate, lineHeight: 1.55, margin: "0 0 10px" };
-
-  if (!info) {
-    return <Panel style={{ padding: 20 }}><div style={p}>{note ? note.text : "Loading admin settings..."}</div></Panel>;
-  }
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {note && (
-        <div role="status" style={{ padding: "10px 14px", borderRadius: 8, fontFamily: THEME.fontBody, fontSize: 13, background: note.kind === "ok" ? "#EEF6E4" : "#FBEAEA", border: `1px solid ${note.kind === "ok" ? THEME.green : THEME.red}`, color: THEME.ink }}>
-          {note.text}
-        </div>
-      )}
-
-      {/* ---------------- Branding ---------------- */}
-      <Panel style={{ padding: 20 }}>
-        <div style={h}>Branding</div>
-        <p style={p}>Choose the look every student, staff and lobby-display screen uses, including the Testing Center page. The change applies to everyone the next time their page loads.</p>
-        <div className="ssq-admin-cols" role="radiogroup" aria-label="Branding">
-          {Object.keys(brands).map((k) => {
-            const b = brands[k]; const sel = brandPick === k;
-            return (
-              <button key={k} role="radio" aria-checked={sel} onClick={() => setBrandPick(k)} style={{ textAlign: "left", padding: 14, borderRadius: 12, cursor: "pointer", background: THEME.panel, border: `2px solid ${sel ? THEME.primary : THEME.border}`, fontFamily: THEME.fontBody }}>
-                <div style={{ display: "flex", gap: 4, marginBottom: 10 }}>
-                  {b.swatches.map((c) => <span key={c} style={{ width: 26, height: 26, borderRadius: 13, background: c, border: `1px solid ${THEME.border}` }} />)}
-                </div>
-                <div style={{ fontWeight: 700, fontSize: 14, color: THEME.ink }}>{b.label}{info.brand === k ? " · in use" : ""}</div>
-                <div style={{ fontSize: 12.5, color: THEME.slate, marginTop: 4, lineHeight: 1.5 }}>{b.description}</div>
-              </button>
-            );
-          })}
-        </div>
-        <div style={{ marginTop: 12 }}>
-          <button onClick={saveBrand} disabled={!brandPick || brandPick === info.brand || !!busy} style={btn("primary", !brandPick || brandPick === info.brand || !!busy)}>
-            {busy === "brand" ? "Saving..." : "Apply branding"}
-          </button>
-        </div>
-        <p style={{ ...p, marginTop: 10, fontSize: 12, color: THEME.slateDim }}>The official theme follows the college brand guide (lwtc-brandguide.lwtc.app). Its logo files are read from assets/logos/svg/ on this site; if a file is missing the page falls back to the built-in logo.</p>
-      </Panel>
-
-      {/* ---------------- Backend ---------------- */}
-      <Panel style={{ padding: 20 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 6 }}>
-          <div style={h}>Where the queue is stored</div>
-          <span style={{ padding: "4px 12px", borderRadius: 999, fontFamily: THEME.fontBody, fontSize: 12, fontWeight: 700, background: onCf ? THEME.primary : THEME.bg, color: onCf ? "#fff" : THEME.ink, border: `1px solid ${onCf ? THEME.primary : THEME.border}` }}>
-            {onCf ? "Running on Cloudflare" : "Running on Power Automate"}
-          </span>
-        </div>
-        <p style={p}>
-          {onCf
-            ? "Check-ins, calls, transfers, resets and reports use the Cloudflare database. The SharePoint list and the flow are not being read or written."
-            : "Check-ins, calls, transfers, resets and reports go through the Power Automate flow and the SharePoint list. You can move the whole queue to a Cloudflare database once every item below is green."}
-        </p>
-
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-          <button onClick={() => setShowGuide((v) => !v)} aria-expanded={showGuide} style={btn("secondary", false)}>{showGuide ? "Hide setup steps" : "How to configure"}</button>
-          <button onClick={() => runChecks()} disabled={!!busy} style={btn("secondary", !!busy)}>{busy === "checks" ? "Checking..." : "Run checks"}</button>
-          {checks && !checks.checks.find((c) => c.id === "d1-schema").ok && checks.checks.find((c) => c.id === "d1-bound").ok && (
-            <button onClick={initDb} disabled={!!busy} style={btn("primary", !!busy)}>{busy === "init" ? "Creating..." : "Create database tables"}</button>
-          )}
-        </div>
-
-        {showGuide && (
-          <ol style={{ margin: "0 0 14px", paddingLeft: 20, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, lineHeight: 1.55 }}>
-            {ADMIN_SETUP_STEPS.map((s) => (
-              <li key={s.title} style={{ marginBottom: 8 }}>
-                <strong>{s.title}.</strong> {s.body}
-                {s.code && <div style={{ marginTop: 4, padding: "6px 10px", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 6, fontFamily: "ui-monospace, Menlo, Consolas, monospace", fontSize: 12.5, overflowX: "auto" }}>{s.code}</div>}
-              </li>
-            ))}
-          </ol>
-        )}
-
-        {checks && (
-          <div style={{ marginBottom: 14 }}>
-            {checks.checks.map((c) => <AdminCheckRow key={c.id} c={c} />)}
-            <div style={{ ...p, marginTop: 10, fontWeight: 600, color: ready ? THEME.greenDark : THEME.red }}>
-              {ready ? "All required checks are passing." : `${required.filter((c) => !c.ok).length} required check(s) still need attention.`}
-            </div>
-          </div>
-        )}
-        {!checks && <p style={{ ...p, color: THEME.slateDim }}>Press Run checks to see what is ready.</p>}
-
-        {!onCf && (
-          <div style={{ border: `1px solid ${THEME.orange}`, background: "#FDF1E7", borderRadius: 10, padding: 14 }}>
-            <div style={{ ...h, color: "#9A4A10" }}>Read this before you switch</div>
-            <ul style={{ margin: "0 0 10px", paddingLeft: 18, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, lineHeight: 1.55 }}>
-              <li>From the moment you switch, the SharePoint list and the flow are no longer read or updated. Anything checked in afterwards exists only in Cloudflare.</li>
-              <li>Reports show only the system that is live. Older SharePoint history stays in SharePoint.</li>
-              <li>Switch when the lobby is quiet. Today's open tickets can be copied across (tick the box below); switching back later does not copy them back.</li>
-              <li>Student names, IDs and e-mails are encrypted with your DATA_ENCRYPTION_KEY. Lose the key and that data is gone for good.</li>
-              <li>Switching back and forth on the same day can repeat ticket numbers. Avoid it unless you have to.</li>
-              <li>You can roll back from this screen at any time. Keep the Power Automate flow and its settings in place.</li>
-            </ul>
-            {ready && needAcks.map((a) => (
-              <label key={a.id} style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 8, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, lineHeight: 1.5, cursor: "pointer" }}>
-                <input type="checkbox" checked={!!acks[a.id]} onChange={(e) => setAcks((s) => ({ ...s, [a.id]: e.target.checked }))} style={{ marginTop: 3 }} />
-                <span>{a.text}</span>
-              </label>
-            ))}
-            {ready && (
-              <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, cursor: "pointer" }}>
-                <input type="checkbox" checked={importToday} onChange={(e) => setImportToday(e.target.checked)} />
-                <span>Copy today's open queue from SharePoint into Cloudflare</span>
-              </label>
-            )}
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <input aria-label="Type SWITCH TO CLOUDFLARE to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type SWITCH TO CLOUDFLARE" disabled={!ready}
-                style={{ flex: "1 1 220px", padding: "9px 12px", borderRadius: 8, border: `1px solid ${THEME.border}`, fontFamily: THEME.fontBody, fontSize: 13 }} />
-              <button onClick={activate} disabled={!canActivate} style={btn("danger", !canActivate)}>{busy === "activate" ? "Switching..." : "Switch to Cloudflare"}</button>
-            </div>
-            {!ready && <p style={{ ...p, margin: "8px 0 0", fontSize: 12 }}>The switch stays locked until Run checks shows every required line green.</p>}
-          </div>
-        )}
-
-        {onCf && (
-          <div style={{ border: `1px solid ${THEME.red}`, background: "#FBEAEA", borderRadius: 10, padding: 14 }}>
-            <div style={{ ...h, color: THEME.red }}>Roll back to Power Automate</div>
-            <ul style={{ margin: "0 0 10px", paddingLeft: 18, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, lineHeight: 1.55 }}>
-              <li>The site goes back to the flow and the SharePoint list. Tickets created while Cloudflare was live stay in the Cloudflare database and will not appear in SharePoint.</li>
-              <li>Download an export first if you need those records elsewhere.</li>
-              <li>The Worker checks that the flow answers before it switches back.</li>
-            </ul>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-              <button onClick={exportData} disabled={!!busy} style={btn("secondary", !!busy)}>{busy === "export" ? "Preparing..." : "Export last 30 days (CSV)"}</button>
-            </div>
-            <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, cursor: "pointer" }}>
-              <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-              <span>Roll back anyway, even if Power Automate does not answer</span>
-            </label>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <input aria-label="Type ROLL BACK to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type ROLL BACK"
-                style={{ flex: "1 1 220px", padding: "9px 12px", borderRadius: 8, border: `1px solid ${THEME.border}`, fontFamily: THEME.fontBody, fontSize: 13 }} />
-              <button onClick={rollback} disabled={!canRollback} style={btn("danger", !canRollback)}>{busy === "rollback" ? "Rolling back..." : "Roll back"}</button>
-            </div>
-          </div>
-        )}
-      </Panel>
-
-      {/* ---------------- History ---------------- */}
-      {info.history && info.history.length > 0 && (
-        <Panel style={{ padding: 20 }}>
-          <div style={h}>Switch history</div>
-          {info.history.map((e, i) => (
-            <div key={i} style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, padding: "6px 0", borderBottom: `1px dashed ${THEME.border}` }}>
-              {new Date(e.at).toLocaleString()} &middot; {e.by} &middot; {e.from === "powerautomate" ? "Power Automate" : "Cloudflare"} &rarr; {e.to === "powerautomate" ? "Power Automate" : "Cloudflare"}
-              {e.imported ? ` (${e.imported} tickets copied)` : ""}
-            </div>
-          ))}
-        </Panel>
-      )}
-    </div>
+    <button onClick={onClick} className="ssq-fluid-card" style={{ padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
+      <div style={{ width: 40, height: 40, borderRadius: 10, background: bg, display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</div>
+      <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, marginTop: 14 }}>{title}</div>
+      <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>{text}</div>
+    </button>
   );
 }
 
@@ -1298,383 +989,30 @@ function Landing({ onPick }) {
     <div style={{ minHeight: "100vh", background: THEME.bg, display: "flex", flexDirection: "column" }}>
       <GlobalStyle />
       <PageHeader onHome={() => {}} right={
-        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Student Services Queue</span>
+        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Testing Center Queue</span>
       } />
       <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "24px var(--ssq-pad, 24px)" }}>
         <div style={{ textAlign: "center", marginBottom: 40 }}>
           <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, letterSpacing: 2.5, color: THEME.primaryDark, textTransform: "uppercase", marginBottom: 10 }}>
-            Student Services
+            Testing Center
           </div>
-          <div style={{ fontFamily: THEME.fontDisplay, fontSize: "clamp(26px, 4.5vw, 44px)", fontWeight: 800, color: THEME.ink }}>Take a Number</div>
+          <div style={{ fontFamily: THEME.fontDisplay, fontSize: "clamp(26px, 4.5vw, 44px)", fontWeight: 800, color: THEME.ink }}>Testing Center Queue</div>
           <div style={{ fontFamily: THEME.fontBody, fontSize: 14, color: THEME.slate, marginTop: 8 }}>
-            Check in for service below.
+            Manage the Testing Center line and view its reports.
           </div>
         </div>
         <div style={{ display: "flex", gap: 18, flexWrap: "wrap", justifyContent: "center", width: "100%", maxWidth: 1200 }}>
-          <button onClick={() => onPick("student")} className="ssq-fluid-card" style={{ padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
-            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#E6F7FD", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <IconUser size={20} color={THEME.primaryDark} />
-            </div>
-            <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, marginTop: 14 }}>I'm a Student</div>
-            <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
-              Check in and get your place in line.
-            </div>
-          </button>
-          <button onClick={() => onPick("guest")} className="ssq-fluid-card" style={{ padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
-            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#FDF1E7", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <IconUserPlus size={20} color={THEME.orange} />
-            </div>
-            <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, marginTop: 14 }}>I'm a Guest</div>
-            <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
-              Visiting or asking about a program? Check in here.
-            </div>
-          </button>
-          <button onClick={() => onPick("staff")} className="ssq-fluid-card" style={{ padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
-            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#EFF4E4", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <IconLock size={20} color={THEME.greenDark} />
-            </div>
-            <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, marginTop: 14 }}>Staff Console</div>
-            <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
-              Call students and manage the queue.
-            </div>
-          </button>
-          <button onClick={() => onPick("display")} className="ssq-fluid-card" style={{ padding: "28px 22px", background: THEME.panel, border: `1px solid ${THEME.border}`, borderRadius: 14, boxShadow: "0 1px 3px rgba(20,40,50,0.06)", cursor: "pointer", textAlign: "left", color: THEME.ink }}>
-            <div style={{ width: 40, height: 40, borderRadius: 10, background: "#FDF1E7", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <IconMonitor size={20} color={THEME.orange} />
-            </div>
-            <div style={{ fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 16, marginTop: 14 }}>Now Calling Display</div>
-            <div style={{ fontFamily: THEME.fontBody, fontSize: 12.5, color: THEME.slate, marginTop: 6, lineHeight: 1.5 }}>
-              Put this on a waiting-room screen.
-            </div>
-          </button>
+          <LandingCard onClick={() => onPick("staff")} bg="#EFF4E4" icon={<IconLock size={20} color={THEME.greenDark} />} title="Staff Console" text="Call students, manage the queue, and see reports." />
+          <LandingCard onClick={() => onPick("display")} bg="#FDF1E7" icon={<IconMonitor size={20} color={THEME.orange} />} title="Now Calling Display" text="Put this on a Testing Center screen." />
         </div>
+        <a href="/?student" style={{ marginTop: 28, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.primaryDark, textDecoration: "none" }}>
+          Students check in on the main page &rarr;
+        </a>
         {!GATEWAY_URL && (
-          <div style={{ marginTop: 32, fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.slateDim, maxWidth: 360, textAlign: "center", lineHeight: 1.6 }}>
-            No gateway connected yet — running in preview mode. Set GATEWAY_URL to "/api" once the Cloudflare Worker is deployed — see SETUP-CLOUDFLARE.md / docs/02.
+          <div style={{ marginTop: 24, fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.slateDim, maxWidth: 360, textAlign: "center", lineHeight: 1.6 }}>
+            No gateway connected yet &mdash; running in preview mode.
           </div>
         )}
-      </div>
-      <PageFooter />
-    </div>
-  );
-}
-
-// ---------- Student View ----------
-
-// `guest` = opened from the "I'm a Guest" tile: the visitor type is preset to
-// Guest and the new/returning/guest question is skipped.
-function StudentView({ onBack, guest = false }) {
-  const initialType = guest ? "Guest" : null;
-  const [tickets, setTickets] = useState([]);
-  const [connected, setConnected] = useState(true);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [studentId, setStudentId] = useState("");
-  const [studentType, setStudentType] = useState(initialType);
-  const [submitting, setSubmitting] = useState(false);
-  const [programInquiry, setProgramInquiry] = useState("");
-  const [programEnrolled, setProgramEnrolled] = useState("");
-  const [advisorChoice, setAdvisorChoice] = useState("");
-  const [advisorOther, setAdvisorOther] = useState("");
-  const [healthDocAction, setHealthDocAction] = useState("");
-  const [service, setService] = useState(SERVICES[0].code);
-  const [myTicketId, setMyTicketId] = useState(null);
-  const [myCancelToken, setMyCancelToken] = useState("");
-  const [offline, setOffline] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
-  const { unavailable, refreshUnavailable } = useUnavailableAdvisors();
-
-  // If the advisor you picked becomes unavailable while you fill in the form, clear the choice and say why.
-  useEffect(() => {
-    if (!advisorChoice || advisorChoice === ADVISOR_OTHER_VALUE) return;
-    const a = ADVISORS.find((x) => x.name === advisorChoice);
-    if (a && unavailableInfo(unavailable, a)) {
-      setAdvisorChoice("");
-      setError(`${a.name} just became unavailable. Please choose someone else, or pick "I don't know".`);
-    }
-  }, [unavailable, advisorChoice]);
-
-  const refresh = useCallback(async () => {
-    const { data, connected } = await backend("getState");
-    if (!data) { setOffline(true); return false; } // busy/unreachable: keep what's on screen, back off
-    setOffline(false); setLoaded(true);
-    setTickets(data.tickets || []);
-    setConnected(connected);
-  }, []);
-
-  const myTicket = tickets.find((t) => t.id === myTicketId) || null;
-  const ticketResolved = !!myTicket && ["completed", "cancelled", "no-show"].includes(myTicket.status);
-  // Stop polling once this student's ticket is done — nothing left for
-  // them to see change, so there's no reason to keep generating traffic.
-  usePolling(refresh, POLL_MS.student, !ticketResolved);
-
-  const checkIn = async () => {
-    if (!name.trim()) { setError("Please enter your name."); return; }
-    if (!studentType) { setError("Please let us know if you're a new student, returning student, or guest."); return; }
-    if (service === "H" && !healthDocAction) { setError("Please select Review or Submit for your Health Science document."); return; }
-    if (submitting) return; // no double check-ins from a double tap
-    setError("");
-    setSubmitting(true);
-    const workforceAdvisor = advisorChoice === ADVISOR_OTHER_VALUE ? advisorOther.trim() : advisorChoice;
-    const advisorEmail = advisorChoice === ADVISOR_OTHER_VALUE ? "" : advisorEmailFor(advisorChoice);
-    const { data, connected, error: gwError } = await backend("checkin", {
-      service, name: name.trim(), studentId: studentId.trim(), studentType,
-      studentEmail: email.trim(),
-      programInquiry: (studentType === "New" || studentType === "Guest") ? programInquiry : "",
-      programEnrolled: studentType === "Returning" ? programEnrolled : "",
-      workforceAdvisor,
-      advisorEmail,
-      healthDocAction: service === "H" ? healthDocAction : "",
-    });
-    setSubmitting(false);
-    if (!data) {
-      if (gwError === "gateway-http-409") {
-        setError("That advisor just became unavailable. Please choose someone else, or pick \"I don't know\".");
-        refreshUnavailable();
-      } else {
-        setError(TRY_AGAIN_MSG);
-      }
-      return;
-    }
-    setTickets(data.tickets || []);
-    setConnected(connected);
-    setMyTicketId(data.createdId);
-    setMyCancelToken(data.cancelToken || "");
-  };
-
-  const cancelTicket = async () => {
-    const { data, connected } = await backend("cancel", { id: myTicketId, token: myCancelToken });
-    if (!data) { window.alert(TRY_AGAIN_MSG); return; }
-    setTickets(data.tickets || []);
-    setConnected(connected);
-    setMyTicketId(null);
-    setMyCancelToken("");
-    setName(""); setEmail(""); setStudentId(""); setStudentType(initialType);
-    setProgramInquiry(""); setProgramEnrolled(""); setAdvisorChoice(""); setAdvisorOther(""); setHealthDocAction("");
-  };
-
-  // A student sees only their own queue: Testing Center students see Testing Center
-  // activity, everyone else sees the main queues.
-  const myIsTesting = !!myTicket && isTestingTicket(myTicket);
-  const scopedTickets = tickets.filter((t) => isTestingTicket(t) === myIsTesting);
-  const position = myTicket && myTicket.status === "waiting"
-    ? scopedTickets.filter((t) => (t.status === "waiting" || t.status === "called") && new Date(t.checkinTime) <= new Date(myTicket.checkinTime)).length
-    : null;
-
-  return (
-    <div style={{ minHeight: "100vh", background: THEME.bg, display: "flex", flexDirection: "column" }}>
-      <GlobalStyle />
-      <PageHeader onHome={onBack} right={
-        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Student Services Queue</span>
-      } />
-      <div style={{ flex: 1, padding: "24px var(--ssq-pad, 16px) 20px" }}>
-        <div style={{ maxWidth: 480, margin: "0 auto" }}>
-          <button onClick={onBack} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: THEME.slate, fontFamily: THEME.fontBody, fontSize: 13, cursor: "pointer", marginBottom: 18, padding: 0 }}>
-            <IconArrowLeft size={15} /> Back
-          </button>
-          <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, letterSpacing: 2, color: THEME.primaryDark, textTransform: "uppercase", marginBottom: 12 }}>{guest ? "Guest Check-In" : "Student Check-In"}</div>
-          <ConnectionBanner connected={connected} />
-          <ReconnectingBanner show={offline} hasLoaded={loaded} />
-          {!myTicket || myTicket.status === "cancelled" ? (
-            <Panel style={{ padding: 22 }}>
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Full name</div>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Jordan Alvarez"
-                style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }} />
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Email (optional — get a notice when you're called)</div>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="jordan.alvarez@student.collierschools.com"
-                style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }} />
-              {!guest && (
-                <React.Fragment>
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Are you a new student, returning student, or guest?</div>
-                  <select value={studentType || ""} onChange={(e) => setStudentType(e.target.value || null)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }}>
-                    <option value="" disabled>Select one…</option>
-                    <option value="New">New Student</option>
-                    <option value="Returning">Returning Student</option>
-                    <option value="Guest">Guest</option>
-                  </select>
-                </React.Fragment>
-              )}
-
-              {studentType === "New" && (
-                <React.Fragment>
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Which program are you interested in?</div>
-                  <select value={programInquiry} onChange={(e) => setProgramInquiry(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }}>
-                    <option value="">Not sure yet</option>
-                    {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </React.Fragment>
-              )}
-
-              {studentType === "Returning" && (
-                <React.Fragment>
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Student ID (optional)</div>
-                  <input value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="S00123456"
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }} />
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Which program are you enrolled in / accepted into?</div>
-                  <select value={programEnrolled} onChange={(e) => setProgramEnrolled(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }}>
-                    <option value="">Select a program…</option>
-                    {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </React.Fragment>
-              )}
-
-              {studentType === "Guest" && (
-                <React.Fragment>
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Which program are you interested in?</div>
-                  <select value={programInquiry} onChange={(e) => setProgramInquiry(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 14 }}>
-                    <option value="">Not sure yet</option>
-                    {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </React.Fragment>
-              )}
-
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Student Services Faculty & Staff</div>
-              <div style={{ marginBottom: advisorChoice === ADVISOR_OTHER_VALUE ? 8 : 6 }}>
-                <AdvisorPicker value={advisorChoice} onChange={setAdvisorChoice} unavailable={unavailable} />
-              </div>
-              {Object.keys(unavailable).length > 0 && advisorChoice !== ADVISOR_OTHER_VALUE && (
-                <div style={{ fontFamily: THEME.fontBody, fontSize: 11.5, color: THEME.slate, marginBottom: 14 }}>Names in red aren't available right now.</div>
-              )}
-              {advisorChoice === ADVISOR_OTHER_VALUE && (
-                <input value={advisorOther} onChange={(e) => setAdvisorOther(e.target.value)} placeholder="Advisor's name"
-                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 16 }} />
-              )}
-
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 8 }}>What do you need help with?</div>
-
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 11, fontWeight: 700, color: THEME.orange, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>Financial Aid</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8, marginBottom: 16 }}>
-                {SERVICES.filter((s) => s.queue === "financial-aid").map((s) => (
-                  <button key={s.code} onClick={() => setService(s.code)} style={{
-                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
-                    background: service === s.code ? "#E6F7FD" : THEME.bg,
-                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
-                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
-                  }}>
-                    <s.Icon size={15} />
-                    <span style={{ fontFamily: THEME.fontBody, fontSize: 12.5 }}>{s.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 11, fontWeight: 700, color: THEME.primaryDark, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>Student Services</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 18 }}>
-                {SERVICES.filter((s) => s.queue === "student-services").map((s) => (
-                  <button key={s.code} onClick={() => setService(s.code)} style={{
-                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
-                    background: service === s.code ? "#E6F7FD" : THEME.bg,
-                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
-                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
-                  }}>
-                    <s.Icon size={15} />
-                    <span style={{ fontFamily: THEME.fontBody, fontSize: 12.5 }}>{s.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 11, fontWeight: 700, color: THEME.greenDark, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>Health Sciences</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8, marginBottom: 8 }}>
-                {SERVICES.filter((s) => s.queue === "health-services").map((s) => (
-                  <button key={s.code} onClick={() => setService(s.code)} style={{
-                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
-                    background: service === s.code ? "#E6F7FD" : THEME.bg,
-                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
-                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
-                  }}>
-                    <s.Icon size={15} />
-                    <span style={{ fontFamily: THEME.fontBody, fontSize: 12.5 }}>{s.label}</span>
-                  </button>
-                ))}
-              </div>
-              {service === "H" && (
-                <React.Fragment>
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 6 }}>Are you reviewing or submitting a document?</div>
-                  <select value={healthDocAction} onChange={(e) => setHealthDocAction(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "10px 12px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 14, marginBottom: 18 }}>
-                    <option value="" disabled>Select one…</option>
-                    <option value="Review">Review</option>
-                    <option value="Submit">Submit</option>
-                  </select>
-                </React.Fragment>
-              )}
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 11, fontWeight: 700, color: THEME.slate, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6, marginTop: 10 }}>Testing</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-                {SERVICES.filter((s) => s.queue === TESTING_QUEUE || s.queue === TQ_QUEUE).map((s) => (
-                  <button key={s.code} onClick={() => setService(s.code)} style={{
-                    display: "flex", alignItems: "center", gap: 8, padding: "10px 10px", borderRadius: 8, cursor: "pointer",
-                    background: service === s.code ? "#E6F7FD" : THEME.bg,
-                    border: `1px solid ${service === s.code ? THEME.primary : THEME.border}`,
-                    color: service === s.code ? THEME.primaryDark : THEME.ink, textAlign: "left"
-                  }}>
-                    <s.Icon size={15} />
-                    <span style={{ fontFamily: THEME.fontBody, fontSize: 12.5 }}>{s.label}</span>
-                  </button>
-                ))}
-              </div>
-              {service === TESTING_CODE && (
-                <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 14, lineHeight: 1.5 }}>
-                  You'll be added to the Testing Center line and called by Testing Center staff.
-                </div>
-              )}
-              {service === TQ_CODE && (
-                <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 14, lineHeight: 1.5 }}>
-                  A Student Services staff member will answer your testing questions.
-                </div>
-              )}
-              {error && <div style={{ color: THEME.red, fontFamily: THEME.fontBody, fontSize: 12.5, marginBottom: 12 }}>{error}</div>}
-              <button onClick={checkIn} className="ssq-btn-primary" style={{ width: "100%", background: THEME.primary, color: "#fff", border: "none", borderRadius: 999, padding: "12px 0", fontFamily: THEME.fontHead, fontWeight: 700, fontSize: 14, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
-                {submitting ? "Checking in…" : <React.Fragment>Get in line <IconChevronRight size={16} /></React.Fragment>}
-              </button>
-            </Panel>
-          ) : (
-            <Panel style={{ padding: 26, textAlign: "center" }}>
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 12, color: THEME.slate, marginBottom: 10, textTransform: "uppercase", letterSpacing: 1 }}>Your number</div>
-              <FlapNumber value={myTicket.number} size={52} />
-              <div style={{ fontFamily: THEME.fontBody, fontSize: 13, color: THEME.ink, marginTop: 12 }}>
-                {serviceInfo(myTicket.service).label}
-                {myTicket.studentType && <span style={{ color: THEME.slateDim }}> · {myTicket.studentType === "Guest" ? "Guest" : `${myTicket.studentType} Student`}</span>}
-                {myTicket.healthDocAction && <span style={{ color: THEME.slateDim }}> · {myTicket.healthDocAction}</span>}
-              </div>
-              {myTicket.status === "waiting" && (
-                <div style={{ marginTop: 22, borderTop: `1px solid ${THEME.border}`, paddingTop: 18, display: "flex", justifyContent: "space-around" }}>
-                  <div>
-                    <div style={{ fontFamily: THEME.fontHead, fontSize: 22, color: THEME.primaryDark, fontWeight: 800 }}>{position}</div>
-                    <div style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slate, marginTop: 2 }}>in line</div>
-                  </div>
-                  <div>
-                    <div style={{ fontFamily: THEME.fontHead, fontSize: 22, color: THEME.primaryDark, fontWeight: 800 }}>~{position * AVG_MINUTES}m</div>
-                    <div style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slate, marginTop: 2 }}>estimated wait</div>
-                  </div>
-                </div>
-              )}
-              {myTicket.status === "called" && (
-                <div style={{ marginTop: 18, background: "#FDF1E7", border: `1px solid ${THEME.orange}`, borderRadius: 8, padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-                  <IconBell size={15} color={THEME.orange} />
-                  <span style={{ fontFamily: THEME.fontBody, fontSize: 13, color: "#9A4A10", fontWeight: 600 }}>You're being called by {myTicket.window} — head to the front desk</span>
-                </div>
-              )}
-              {myTicket.status === "serving" && (
-                <div style={{ marginTop: 18, background: "#EFF7E3", border: `1px solid ${THEME.green}`, borderRadius: 8, padding: "12px 14px" }}>
-                  <span style={{ fontFamily: THEME.fontBody, fontSize: 13, color: THEME.greenDark, fontWeight: 600 }}>Currently being helped by {myTicket.window}</span>
-                </div>
-              )}
-              {myTicket.status === "completed" && (
-                <div style={{ marginTop: 18, fontFamily: THEME.fontBody, fontSize: 13, color: THEME.slate }}>You've been helped. Thanks for stopping by!</div>
-              )}
-              {(myTicket.status === "waiting" || myTicket.status === "called") && (
-                <button onClick={cancelTicket} style={{ marginTop: 20, background: "none", border: `1px solid ${THEME.border}`, color: THEME.slate, borderRadius: 999, padding: "9px 16px", fontFamily: THEME.fontBody, fontSize: 12.5, cursor: "pointer" }}>
-                  Cancel my ticket
-                </button>
-              )}
-            </Panel>
-          )}
-          <div style={{ marginTop: 20 }}><NowServingBoard tickets={scopedTickets} /></div>
-        </div>
       </div>
       <PageFooter />
     </div>
@@ -1707,7 +1045,7 @@ function StaffLogin({ onSuccess, onBack }) {
     <div style={{ minHeight: "100vh", background: THEME.bg, display: "flex", flexDirection: "column" }}>
       <GlobalStyle />
       <PageHeader onHome={onBack} right={
-        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Staff Console</span>
+        <span style={{ fontFamily: THEME.fontHead, fontWeight: 600, fontSize: 13, color: THEME.slate, letterSpacing: 0.3 }}>Testing Center &middot; Staff Console</span>
       } />
       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
         <Panel style={{ padding: 28, width: "100%", maxWidth: 300 }}>
@@ -1883,24 +1221,23 @@ function StaffConsole({ onExit }) {
   const windowNum = windowChoice === ADVISOR_OTHER_VALUE ? windowOther.trim() : windowChoice;
   const [walkName, setWalkName] = useState("");
   const [walkStudentEmail, setWalkStudentEmail] = useState("");
-  const [walkService, setWalkService] = useState(SERVICES[0].code);
+  const walkService = TESTING_CODE;
   const [walkStudentType, setWalkStudentType] = useState("New");
   const [walkProgramInquiry, setWalkProgramInquiry] = useState("");
   const [walkProgramEnrolled, setWalkProgramEnrolled] = useState("");
   const [walkAdvisorChoice, setWalkAdvisorChoice] = useState("");
   const [walkAdvisorOther, setWalkAdvisorOther] = useState("");
   const [walkHealthDocAction, setWalkHealthDocAction] = useState("");
-  const [queueFilter, setQueueFilter] = useState("all");
+  const queueFilter = TESTING_QUEUE; // this console only ever handles the Testing Center
   const [consoleTab, setConsoleTab] = useState("queue");
   const [offline, setOffline] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const { unavailable, refreshUnavailable } = useUnavailableAdvisors();
   const [transferFor, setTransferFor] = useState(null);
   const [isTestingStaff, setIsTestingStaff] = useState(staffIsTesting);
-  const [isSiteAdmin, setIsSiteAdmin] = useState(staffIsAdmin);
   useEffect(() => {
     if (!ADVISOR_TOOLS) return;
-    staffWhoAmI().then(() => { setIsTestingStaff(staffIsTesting); setIsSiteAdmin(staffIsAdmin); });
+    staffWhoAmI().then(() => setIsTestingStaff(staffIsTesting));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -1928,7 +1265,7 @@ function StaffConsole({ onExit }) {
   // so the background poll can run slower.
   usePolling(refresh, POLL_MS.staff);
 
-  const inQueue = (t) => queueFilter === "all" || serviceInfo(t.service).queue === queueFilter;
+  const inQueue = (t) => isTestingTicket(t);
   const queueFilteredTickets = tickets.filter(inQueue);
 
   const waiting = tickets.filter((t) => t.status === "waiting" && inQueue(t)).sort((a, b) => new Date(a.checkinTime) - new Date(b.checkinTime));
@@ -1967,8 +1304,12 @@ function StaffConsole({ onExit }) {
     if (done) setTransferFor(null);
   };
   const resetDay = async () => {
-    if (!window.confirm("Clear today's entire queue? This can't be undone.")) return;
-    applyWrite(await staffBackend("reset"));
+    const open = tickets.filter((t) => ["waiting", "called", "serving"].includes(t.status));
+    if (open.length === 0) return;
+    if (!window.confirm(`Cancel all ${open.length} open Testing Center ticket(s) for today? Completed tickets stay in your reports.`)) return;
+    for (const t of open) {
+      if (!applyWrite(await staffBackend("setStatus", { id: t.id, status: "cancelled" }))) return; // stop and let staff retry
+    }
   };
   const exportCsv = () => {
     const rows = [["Number", "Name", "Student ID", "Student Email", "Student Type", "Service", "Program Inquiry", "Program Enrolled", "Workforce Advisor", "Advisor Email", "Health Doc Action", "Status", "Checked In", "Called", "Representative"]];
@@ -1978,7 +1319,7 @@ function StaffConsole({ onExit }) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `student-services-queue-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `testing-center-queue-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -2000,9 +1341,9 @@ function StaffConsole({ onExit }) {
         <div style={{ maxWidth: 900, margin: "0 auto" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-              <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, letterSpacing: 2, color: THEME.primaryDark, textTransform: "uppercase" }}>Staff Console</div>
+              <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, letterSpacing: 2, color: THEME.primaryDark, textTransform: "uppercase" }}>Testing Center Console</div>
               <div className="ssq-tabs" style={{ display: "flex", gap: 4, background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 999, padding: 3 }}>
-                {[{ id: "queue", label: "Queue" }, { id: "reports", label: "Reports" }, ...(ADVISOR_TOOLS ? [{ id: "advisors", label: "Advisors" }] : []), ...(ADVISOR_TOOLS && isSiteAdmin ? [{ id: "admin", label: "Admin" }] : [])].map((t) => (
+                {[{ id: "queue", label: "Queue" }, { id: "reports", label: "Reports" }, ...(ADVISOR_TOOLS ? [{ id: "advisors", label: "Advisors" }] : [])].map((t) => (
                   <React.Fragment key={t.id}>
                     <button onClick={() => setConsoleTab(t.id)} style={{
                       padding: "5px 14px", borderRadius: 999, cursor: "pointer", border: "none",
@@ -2034,25 +1375,12 @@ function StaffConsole({ onExit }) {
           <ConnectionBanner connected={connected} />
           <ReconnectingBanner show={offline} hasLoaded={loaded} />
           {consoleTab === "queue" && (<>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 18 }}>
-            {[{ id: "all", label: "All Queues" }, ...QUEUES].map((q) => (
-              <button key={q.id} onClick={() => setQueueFilter(q.id)} style={{
-                padding: "8px 16px", borderRadius: 999, cursor: "pointer",
-                background: queueFilter === q.id ? THEME.primary : THEME.panel,
-                border: `1px solid ${queueFilter === q.id ? THEME.primary : THEME.border}`,
-                color: queueFilter === q.id ? "#fff" : THEME.ink,
-                fontFamily: THEME.fontBody, fontSize: 12.5, fontWeight: 600
-              }}>
-                {q.label}
-              </button>
-            ))}
-          </div>
           <div className="ssq-staff-grid" style={{ display: "grid", gridTemplateColumns: "minmax(260px, clamp(260px, 26vw, 440px)) minmax(0, 1fr)", gap: 18 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <NowServingBoard tickets={queueFilteredTickets} />
               <Panel style={{ padding: 18 }}>
                 <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12 }}>
-                  Call next student {queueFilter !== "all" && <span style={{ color: THEME.slate, fontWeight: 500 }}>· {queueInfo(queueFilter).label}</span>}
+                  Call next student <span style={{ color: THEME.slate, fontWeight: 500 }}>· Testing Center</span>
                 </div>
                 <div style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slate, marginBottom: 6 }}>Your name</div>
                 <select value={windowChoice} onChange={(e) => setWindowChoice(e.target.value)}
@@ -2071,16 +1399,12 @@ function StaffConsole({ onExit }) {
               </Panel>
               <Panel style={{ padding: 18 }}>
                 <div style={{ fontFamily: THEME.fontHead, fontSize: 12, fontWeight: 700, color: THEME.ink, marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
-                  <IconPlusCircle size={13} /> Add walk-in
+                  <IconPlusCircle size={13} /> Add walk-in (Testing Center)
                 </div>
                 <input value={walkName} onChange={(e) => setWalkName(e.target.value)} placeholder="Student name"
                   style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }} />
                 <input type="email" value={walkStudentEmail} onChange={(e) => setWalkStudentEmail(e.target.value)} placeholder="Student email (optional — for notification)"
                   style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }} />
-                <select value={walkService} onChange={(e) => setWalkService(e.target.value)}
-                  style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }}>
-                  {SERVICES.filter((s) => s.queue !== TESTING_QUEUE).map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-                </select>
                 <select value={walkStudentType} onChange={(e) => setWalkStudentType(e.target.value)}
                   style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }}>
                   <option value="New">New Student</option>
@@ -2101,30 +1425,12 @@ function StaffConsole({ onExit }) {
                     {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
                 )}
-                {walkService === "H" && (
-                  <select value={walkHealthDocAction} onChange={(e) => setWalkHealthDocAction(e.target.value)}
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 10 }}>
-                    <option value="" disabled>Review or submit?</option>
-                    <option value="Review">Review</option>
-                    <option value="Submit">Submit</option>
-                  </select>
-                )}
-                {/* ADVISOR-WALKIN-START */}
-                <div style={{ marginBottom: 8 }}>
-                  <div style={{ fontFamily: THEME.fontBody, fontSize: 11, color: THEME.slate, marginBottom: 4 }}>Workforce advisor</div>
-                  <AdvisorPicker compact value={walkAdvisorChoice} onChange={setWalkAdvisorChoice} unavailable={unavailable} nonePlaceholder="Workforce advisor: n/a" maxHeight={150} />
-                </div>
-                {walkAdvisorChoice === ADVISOR_OTHER_VALUE && (
-                  <input value={walkAdvisorOther} onChange={(e) => setWalkAdvisorOther(e.target.value)} placeholder="Advisor's name"
-                    style={{ width: "100%", background: THEME.bg, border: `1px solid ${THEME.border}`, borderRadius: 8, padding: "8px 10px", color: THEME.ink, fontFamily: THEME.fontBody, fontSize: 13, marginBottom: 8 }} />
-                )}
-                {/* ADVISOR-WALKIN-END */}
                 <button onClick={addWalkIn} style={{ width: "100%", background: "none", color: THEME.ink, border: `1px solid ${THEME.border}`, borderRadius: 999, padding: "9px 0", fontFamily: THEME.fontBody, fontWeight: 600, fontSize: 12.5, cursor: "pointer" }}>
                   Add to queue
                 </button>
               </Panel>
               <button onClick={resetDay} style={{ background: "none", border: `1px solid ${THEME.border}`, color: THEME.red, borderRadius: 999, padding: "9px 0", fontFamily: THEME.fontBody, fontSize: 12, cursor: "pointer" }}>
-                Reset today's queue
+                Clear open Testing Center tickets
               </button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -2228,7 +1534,6 @@ function StaffConsole({ onExit }) {
           </>)}
           {consoleTab === "reports" && <ReportsPanel />}
           {ADVISOR_TOOLS && consoleTab === "advisors" && <AdvisorsPanel />}
-          {ADVISOR_TOOLS && isSiteAdmin && consoleTab === "admin" && <AdminPanel />}
           {ADVISOR_TOOLS && transferFor && <TransferDialog ticket={transferFor} unavailable={unavailable} onCancel={() => setTransferFor(null)} onConfirm={transferTicket} />}
         </div>
       </div>
@@ -2285,7 +1590,7 @@ function QueueDisplay({ onExit }) {
         <div style={{ padding: "18px clamp(16px, 4vw, 40px)", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
           <img src={LOGO_CCPS} alt="Collier County Public Schools — Workforce Education" style={{ height: 46 }} />
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontFamily: THEME.fontHead, fontWeight: 800, fontSize: "clamp(18px, 3vw, 22px)", color: THEME.ink }}>Now Calling</div>
+            <div style={{ fontFamily: THEME.fontHead, fontWeight: 800, fontSize: "clamp(18px, 3vw, 22px)", color: THEME.ink }}>Testing Center &middot; Now Calling</div>
             <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 15, color: THEME.slate }}>
               {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
             </div>
@@ -2363,8 +1668,8 @@ function getInitialView() {
   try {
     const params = new URLSearchParams(window.location.search);
     if (params.has("display") || params.get("view") === "display") return "display";
-    if (params.has("student") || params.get("view") === "student") return "student";
-    if (params.has("guest") || params.get("view") === "guest") return "guest";
+    if (params.has("student") || params.get("view") === "student") window.location.replace("/?student");
+    if (params.has("guest") || params.get("view") === "guest") window.location.replace("/?guest");
   } catch (e) { /* ignore */ }
   return "landing";
 }
@@ -2384,8 +1689,6 @@ function App() {
   };
 
   if (view === "landing") return <Landing onPick={setView} />;
-  if (view === "student") return <StudentView key="student" onBack={goLanding} />;
-  if (view === "guest") return <StudentView key="guest" guest onBack={goLanding} />;
   if (view === "display") return <QueueDisplay onExit={goLanding} />;
   if (view === "staff") {
     if (!staffAuthed) return <StaffLogin onSuccess={() => setStaffAuthed(true)} onBack={goLanding} />;
